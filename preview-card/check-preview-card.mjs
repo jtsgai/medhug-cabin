@@ -13,8 +13,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   computeVtonLayout, genericCoverCrop, resolveFps, OBS_ROI,
-  STATUS_OBS_CONTAIN, STATUS_GENERIC_COVER,
+  STATUS_OBS_CONTAIN, STATUS_GENERIC_COVER, isObsVirtualCameraLabel,
 } from "./vton-in-math.js";
+import {
+  createHeartbeat, parseTokenResponse, tokenErrorCode, resolveIntervalS, stopText, DEFAULT_INTERVAL_S,
+} from "./usage-heartbeat.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -33,7 +36,7 @@ function section(t) { console.log(`\n== ${t} ==`); }
 // ------------------------------------------------------------------ 1. unit: computeVtonLayout
 section("computeVtonLayout (Node, no DOM)");
 {
-  const on = { obsPresetEnabled: true, fps: 20 };
+  const on = { obsPresetEnabled: true, obsConfirmed: true, fps: 20 };
   const a = computeVtonLayout(1920, 1080, on);
   ok(a.status === STATUS_OBS_CONTAIN && a.reason === "preset-hit", "1920x1080 + preset ON -> obs-contain / preset-hit", JSON.stringify(a));
   ok(a.src.sx === 556 && a.src.sy === 1 && a.src.sw === 808 && a.src.sh === 1078, "1920x1080 ON: crop [556,1,808,1078]");
@@ -60,12 +63,118 @@ section("computeVtonLayout (Node, no DOM)");
   const none = computeVtonLayout(0, 0, on);
   ok(none.status === STATUS_GENERIC_COVER && none.reason === "no-video" && none.src === null, "no measured size -> no-video, no crop");
   ok(computeVtonLayout(0, 0, { obsPresetEnabled: false }).reason === "preset-off", "no size + OFF -> preset-off");
-  ok(computeVtonLayout(1920, 1080).reason === "preset-hit", "preset defaults to ON when omitted");
+  ok(computeVtonLayout(1920, 1080, { obsConfirmed: true }).reason === "preset-hit", "preset defaults to ON when omitted (OBS confirmed)");
+  // Fix 3: the fixed OBS ROI needs a confirmed OBS source; default is generic.
+  const plain = computeVtonLayout(1920, 1080);
+  ok(plain.status === STATUS_GENERIC_COVER && plain.reason === "not-obs" && plain.obsConfirmed === false, "1920x1080, obsConfirmed omitted -> generic / not-obs");
+  const webcam = computeVtonLayout(1920, 1080, { obsPresetEnabled: true, obsConfirmed: false, fps: 20 });
+  ok(webcam.status === STATUS_GENERIC_COVER && near(webcam.src.sx, 656.25) && near(webcam.src.sw, 607.5) && webcam.backdrop === false && webcam.dst.dh === 1280, "normal 1080p webcam (C922) + preset ON -> generic crop, no OBS ROI", JSON.stringify(webcam.src));
+  ok(computeVtonLayout(1280, 720, { obsConfirmed: true }).reason === "preset-miss", "confirmed OBS but 1280x720 -> preset-miss");
+  ok(computeVtonLayout(1920, 1080, { obsPresetEnabled: false, obsConfirmed: true }).reason === "preset-off", "confirmed OBS + preset OFF -> preset-off");
+  for (const l of ["OBS Virtual Camera", "OBS Virtual Camera (v4l2loopback)", "obs-virtual-cam"]) ok(isObsVirtualCameraLabel(l), `label "${l}" is OBS`);
+  for (const l of ["Logi Virtual Cam", "ManyCam Virtual Webcam", "HD Pro Webcam C922", "Virtual Camera", "Jobs Cam", "", undefined]) ok(!isObsVirtualCameraLabel(l), `label "${l}" is NOT OBS`);
   ok(computeVtonLayout(1920, 1080, { fps: 20 }).fps === 20 && computeVtonLayout(1920, 1080, {}).fps === 20, "fps defaults to 20");
   ok(resolveFps("30") === 30 && resolveFps("abc") === 20 && resolveFps(0) === 20 && resolveFps(500) === 60, "resolveFps sanitises");
   ok(Object.isFrozen(OBS_ROI) && computeVtonLayout(1920, 1080).src !== OBS_ROI, "ROI constant is not handed out by reference");
   const g = genericCoverCrop(1920, 1080);
   ok(near(g.sx, 656.25) && near(g.sw, 607.5), "genericCoverCrop matches live vton-portrait.js math");
+}
+
+// ------------------------------------------------------------------ 1b. unit: usage heartbeat
+section("usage heartbeat (Node, no DOM)");
+{
+  const mk = (over = {}) => {
+    const sent = [];
+    const clock = { t: 1_000_000 };
+    const timers = [];
+    const o = {
+      sent, clock, timers, responses: [], beacons: [], stops: [],
+    };
+    const hb = createHeartbeat({
+      now: () => clock.t,
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimer: () => {},
+      send: async (body) => { sent.push(body); const r = o.responses.shift(); if (r === "fail") throw new Error("net"); return r || { ok: true, status: 200, json: { ok: true, continue: true } }; },
+      beacon: (body) => { o.beacons.push(body); return true; },
+      onStop: (r) => o.stops.push(r),
+      ...over,
+    });
+    o.hb = hb;
+    return o;
+  };
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-1", intervalS: 15 });
+    ok(t.timers[0].ms === 15000, "interval from server (15s) arms the timer");
+    t.clock.t += 15000; await t.hb.tick();
+    t.clock.t += 15000; await t.hb.tick();
+    t.clock.t += 15000; await t.hb.tick();
+    ok(t.sent.map((b) => b.seq).join() === "0,1,2", "seq increments 0,1,2", JSON.stringify(t.sent));
+    ok(t.sent.every((b) => b.feature === "tryon" && b.session_id === "s-1" && b.seconds === 15 && b.final === undefined), "each beat: feature tryon, session id, 15 s, no final");
+    t.clock.t += 7000; await t.hb.stop();
+    const f = t.sent[3];
+    ok(f.seq === 3 && f.final === true && f.seconds === 7, "final beat: next seq, final:true, remaining 7 s", JSON.stringify(f));
+    ok(!t.hb.isActive() && (await t.hb.stop()) === null && t.sent.length === 4, "stop is idempotent (no second final)");
+  }
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-2", intervalS: 15 });
+    t.responses.push("fail", { ok: false, status: 500, json: null });
+    t.clock.t += 15000; await t.hb.tick(); // network error
+    t.clock.t += 15000; await t.hb.tick(); // 500
+    t.clock.t += 15000; await t.hb.tick(); // ok, carries 15+15+15
+    ok(t.sent.map((b) => b.seconds).join() === "15,30,45" && t.sent.map((b) => b.seq).join() === "0,1,2", "failed beats carry seconds forward to the next seq", JSON.stringify(t.sent));
+    t.clock.t += 5000; await t.hb.tick();
+    ok(t.sent[3].seconds === 5, "after a successful beat the carry is cleared");
+    t.responses.push("fail"); t.clock.t += 10000; await t.hb.tick();
+    t.clock.t += 2000; await t.hb.stop();
+    ok(t.sent[5].final === true && t.sent[5].seconds === 12, "final beat includes carried seconds of a failed beat", JSON.stringify(t.sent[5]));
+  }
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-3", intervalS: 15 });
+    t.responses.push({ ok: true, status: 200, json: { ok: true, continue: false, reason: "balance_empty" } });
+    t.clock.t += 15000; await t.hb.tick();
+    ok(t.stops.join() === "balance_empty" && !t.hb.isActive(), "continue:false stops the session and reports the reason");
+    t.clock.t += 15000; await t.hb.tick(); await t.hb.stop();
+    ok(t.sent.length === 1, "no further beats / final after continue:false", String(t.sent.length));
+  }
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-4", intervalS: 15 });
+    t.clock.t += 20000; await t.hb.stop({ viaBeacon: true });
+    ok(t.beacons.length === 1 && t.beacons[0].final === true && t.beacons[0].seconds === 20 && t.sent.length === 0, "pagehide: final beat goes through sendBeacon");
+  }
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-5", intervalS: 15 });
+    let n = 0; for (let i = 0; i < 200; i++) { t.clock.t += 15000; await t.hb.tick(); n++; } // 50 minutes
+    const total = t.sent.reduce((a, b) => a + b.seconds, 0);
+    ok(t.sent.length === 200 && total === 3000 && t.hb.isActive(), "no 60 s cap: 50 min session keeps beating, total 3000 s", String(total));
+  }
+  {
+    const t = mk(); t.hb.start({ sessionId: "s-7", intervalS: 15 });
+    for (let i = 0; i < 4; i++) { t.clock.t += 15400; await t.hb.tick(); } // 61.6 s of real time
+    t.clock.t += 300; await t.hb.stop(); // 61.9 s total
+    const secs = t.sent.map((b) => b.seconds);
+    ok(secs.every((x) => Number.isInteger(x)), "beats carry whole seconds only (server rounds each beat up)", secs.join());
+    ok(secs.slice(0, 4).join() === "15,15,16,15" && secs[4] === 1 && secs.reduce((a, b) => a + b, 0) === 62, "fractions ride to the next beat; final rounds up (61.9 s -> 62 s)", secs.join());
+  }
+  {
+    let release; const gate = new Promise((r) => { release = r; });
+    const t = mk({ send: async (b) => { await gate; return { ok: true, status: 200, json: { continue: true } }; } });
+    t.hb.start({ sessionId: "s-6", intervalS: 15 });
+    t.clock.t += 15000; const a = t.hb.tick(); const b = t.hb.tick();
+    release(); await a; await b;
+    ok(t.hb.state().seq === 1, "overlapping ticks do not double-send");
+  }
+  {
+    const t = mk(); const id = t.hb.start({ intervalS: undefined });
+    ok(typeof id === "string" && id.length >= 16 && t.timers[0].ms === DEFAULT_INTERVAL_S * 1000, "no server session id/interval -> random client id, 15 s default");
+    ok(resolveIntervalS(0) === 15 && resolveIntervalS("x") === 15 && resolveIntervalS(1) === 5 && resolveIntervalS(999) === 60 && resolveIntervalS(20) === 20, "resolveIntervalS clamps/defaults");
+  }
+  const pr = parseTokenResponse({ token: "test-token", usage_session_id: "abc", heartbeat_interval_s: 10 });
+  ok(pr.token === "test-token" && pr.sessionId === "abc" && pr.intervalS === 10, "parseTokenResponse reads usage_session_id / heartbeat_interval_s");
+  const old = parseTokenResponse({ token: "test-token" });
+  ok(old.sessionId === null && old.intervalS === 15, "old token response (no new fields) still works");
+  ok(tokenErrorCode(403, { error: "forbidden" }) === "" && tokenErrorCode(403, null) === "", "tokenErrorCode: a plain 403 (cookie/origin guard) is not reported as cabin disabled");
+  ok(tokenErrorCode(402, { error: "balance_empty" }) === "balance_empty" && tokenErrorCode(403, { error: "cabin_disabled" }) === "cabin_disabled" && tokenErrorCode(500, null) === "" && tokenErrorCode(200, { error: "x" }) === "", "tokenErrorCode maps 402/403");
+  ok(/额度/.test(stopText("balance_empty", false)) && /停用/.test(stopText("cabin_disabled", false)) && /Credits/.test(stopText("balance_empty", true)), "stop texts per reason / language");
 }
 
 // ------------------------------------------------------------------ 2. static
@@ -81,11 +190,21 @@ for (const f of files.filter((f) => /\.(js|mjs)$/.test(f))) {
   ok(!/force-cam/.test(html) && !/ui-over-video/.test(html), "index.html has no reference to force-cam.js / ui-over-video.css");
   ok(!/cabin-aspect/.test(html), "index.html does not load cabin-aspect.*");
   const linked = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1]).filter((u) => /\.(css|js)(\?|$)/.test(u));
-  ok(linked.every((u) => u.startsWith("./") || u === "../usage-client.js"), "only preview-card files + ../usage-client.js are loaded", linked.join(", "));
+  ok(linked.every((u) => u.startsWith("./")), "only preview-card files are loaded (no root usage-client.js: it caps at 60 s)", linked.join(", "));
   const others = files.filter((f) => !/^check-preview-card\.mjs$|^README\.md$/.test(f)).map(read).join("\n");
   ok(!/force-cam\.js|ui-over-video\.css|cabin-aspect\.css/.test(others), "no force-cam / ui-over-video / cabin-aspect reference in runtime files");
   ok(!/import\s*\(/.test(others.replace(/await import\(URL\.createObjectURL/g, "")), "no dynamic imports other than the patched core blob");
   const app = read("app.js");
+  // Fix 1: no public metering bypass anywhere in runtime code, docs or tests' fixtures.
+  const runtime = files.filter((f) => /\.(js|html|css)$/.test(f)).map(read).join("\n");
+  ok(!/usage=0|usageOn|get\(["']usage["']\)/.test(runtime), "no ?usage=0 / usageOn metering bypass in runtime files");
+  ok(!/usage=0/.test(read("README.md")), "README does not advertise a usage bypass");
+  ok(!/UsageClient/.test(runtime), "preview-card no longer uses the 60 s-capped root UsageClient");
+  ok(!/searchParams|location\.search|URLSearchParams/.test(read("usage-heartbeat.js")), "usage-heartbeat.js reads no URL params / flags");
+  ok(app.includes("__jtHb?.start()") && app.includes("__jtHb?.stop()") && app.includes("usage-heartbeat.js"), "app.js wires heartbeat start/stop");
+  // Fix 3: OBS ROI only for confirmed OBS sources.
+  ok(/obsConfirmed/.test(read("vton-in.js")) && /isObsVirtualCameraLabel/.test(read("vton-in.js")) && /track\.label/.test(read("cam-gate.js")), "vton-in uses the live track label for OBS confirmation");
+  ok(!/\/obs\|virtual/.test(read("cam-gate.js")), "cam-gate no longer treats any virtual camera as OBS");
   ok(app.includes('"../catalog.json"') && app.includes('"../layout.json"') && app.includes('"../assets/"'), "app.js rewrites to ../catalog.json, ../layout.json, ../assets/");
   ok(app.includes(`@${PINNED_SHA}/app.js`), "app.js loads the pinned core SHA");
   ok(app.includes("https://live.medhug.ai/api/decart-token") && app.includes('credentials: "include"'), "fresh token fetch (credentials include)");
@@ -262,6 +381,7 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   const page = await ctx.newPage();
   const errors = [];
   const usageHits = [];
+  const mock = { token: { status: 200, body: { token: "test-token", usage_session_id: "test-session", heartbeat_interval_s: 15 } }, hbContinue: true, hbReason: "balance_empty", legacy: [] };
   page.on("console", (m) => { if (m.type() === "error") errors.push(`console.error: ${m.text()}`); });
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   const cors = (route, extra = {}) => ({
@@ -277,8 +397,10 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   await ctx.route("https://live.medhug.ai/**", async (r) => {
     const url = r.request().url();
     if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: cors(r) });
-    if (url.endsWith("/api/decart-token")) return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify({ token: "test-token" }) });
-    if (url.endsWith("/api/usage")) { usageHits.push(r.request().postData()); return r.fulfill({ status: 204, headers: cors(r) }); }
+    if (url.endsWith("/api/decart-token")) return r.fulfill({ status: mock.token.status, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.token.body) });
+    // Heartbeat metering (contract). usageHits keeps every metering POST body.
+    if (url.endsWith("/api/usage/heartbeat")) { usageHits.push(r.request().postData()); return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.hbContinue ? { ok: true, continue: true } : { ok: true, continue: false, reason: mock.hbReason }) }); }
+    if (url.endsWith("/api/usage")) { mock.legacy.push(r.request().postData()); return r.fulfill({ status: 204, headers: cors(r) }); }
     if (url.endsWith("/api/cabin-owner")) return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify({ used_minutes: 0 }) });
     return r.fulfill({ status: 404, headers: cors(r) });
   });
@@ -294,6 +416,9 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
       const real = await enu().catch(() => []);
       if (window.__jtTestCam === "obs") {
         return [{ deviceId: "obs-virtual", kind: "videoinput", label: "OBS Virtual Camera", groupId: "obs" }, ...real];
+      }
+      if (window.__jtTestCam === "c922") {
+        return [{ deviceId: "c922-cam", kind: "videoinput", label: "HD Pro Webcam C922", groupId: "c922" }, ...real];
       }
       return real;
     };
@@ -351,7 +476,14 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
           const s = window.__makeSynth(1920, 1080);
           window.__obsSynth = s;
           stream = s.stream;
+          Object.defineProperty(stream.getVideoTracks()[0], "label", { value: "OBS Virtual Camera" });
         }
+      }
+      if (window.__jtTestCam === "c922") {
+        // normal webcam that happens to deliver 1920x1080 (label is NOT OBS)
+        const s = window.__makeSynth(1920, 1080);
+        stream = s.stream;
+        Object.defineProperty(stream.getVideoTracks()[0], "label", { value: "HD Pro Webcam C922" });
       }
       if (!stream) stream = await gum(constraints);
       window.__gumStreams.push(stream);
@@ -362,7 +494,7 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   ` + SYNTH);
   await page.goto(`${BASE}/preview-card/${query}`, { waitUntil: "load" });
   await page.waitForFunction(() => document.querySelectorAll("#explore-list .explore-card").length > 0, null, { timeout: 15000 });
-  return { ctx, page, errors, usageHits };
+  return { ctx, page, errors, usageHits, mock };
 }
 
 let main;
@@ -423,7 +555,7 @@ try {
   section("input pipeline with synthetic streams");
   await page.evaluate(async () => {
     window.__s1 = window.__makeSynth(1920, 1080);
-    await window.jtPortraitIn(window.__s1.stream);
+    await window.jtPortraitIn(window.__s1.stream, { obsConfirmed: true });
   });
   const canvasSize = () => page.evaluate(() => { const c = window.__jtVton.getCanvas(); return [c.width, c.height]; });
   ok(JSON.stringify(await canvasSize()) === "[720,1280]", "offscreen vton canvas is 720×1280");
@@ -467,13 +599,13 @@ try {
   await page.waitForFunction(() => window.__jtVtonStatus.videoWidth === 1920, null, { timeout: 8000 }).catch(() => {});
   st = await page.evaluate(() => window.__jtVtonStatus);
   ok(st.reason === "preset-hit", "track back to 1920×1080 -> 预设已命中 again", JSON.stringify(st));
-  await page.evaluate(async () => { window.__s1.stop(); window.__s2 = window.__makeSynth(720, 1280); await window.jtPortraitIn(window.__s2.stream); });
+  await page.evaluate(async () => { window.__s1.stop(); window.__s2 = window.__makeSynth(720, 1280); await window.jtPortraitIn(window.__s2.stream, { obsConfirmed: true }); });
   await page.waitForFunction(() => window.__jtVtonStatus.videoWidth === 720, null, { timeout: 8000 });
   st = await page.evaluate(() => window.__jtVtonStatus);
   ok(st.reason === "preset-miss" && st.src.sx === 0 && st.src.sw === 720 && st.src.sh === 1280, "720×1280 source -> generic, full frame", JSON.stringify(st.src));
   const t1 = await trackInfo();
   ok(t1.id === t0.id, "canvas track is reused across jtPortraitIn calls (no new stream)");
-  await page.evaluate(async () => { window.__s2.stop(); window.__s3 = window.__makeSynth(1920, 1080); await window.jtPortraitIn(window.__s3.stream); });
+  await page.evaluate(async () => { window.__s2.stop(); window.__s3 = window.__makeSynth(1920, 1080); await window.jtPortraitIn(window.__s3.stream, { obsConfirmed: true }); });
   await page.waitForFunction(() => window.__jtVtonStatus.videoWidth === 1920, null, { timeout: 8000 });
 
   // ---- display mode switching: CSS only
@@ -1094,25 +1226,62 @@ try {
   ok(hint2.live === 0, "camera-off collapsed card leaves 0 live tracks", JSON.stringify(hint2));
   await offHint.ctx.close();
 
-  section("?usage=0 loads the preview UI and does not start usage");
-  const u0 = await newPage("?usage=0&owner=0");
-  const u0ui = await u0.page.evaluate(() => ({
-    cards: document.querySelectorAll("#explore-list .explore-card").length,
-    cam: !!document.getElementById("btn-cam-toggle"),
-    card: !!document.getElementById("tryon-card"),
-    rail: !!document.getElementById("rail-current"),
-    video: !!document.getElementById("video-output"),
-  }));
-  ok(u0ui.cards > 0 && u0ui.cam && u0ui.card && u0ui.rail && u0ui.video, "?usage=0 key UI is present", JSON.stringify(u0ui));
-  const u0bootErr = u0.errors.filter((e) => !/live\.medhug\.ai|esm\.sh|Failed to load resource.*(net::ERR|404)/.test(e));
-  ok(u0bootErr.length === 0, "?usage=0 boot has no unexpected errors", u0bootErr.slice(0, 5).join(" | "));
+  section("token gate 402/403 + heartbeat continue:false (server decides billing)");
+  async function gatePage(status, error) {
+    const g = await newPage("?owner=0");
+    g.mock.token = { status, body: { error } };
+    await tryOnCard(g.page, 0);
+    await g.page.waitForFunction(() => { const r = document.getElementById("tryon-reason"); return r && !r.classList.contains("hidden") && r.textContent.trim(); }, null, { timeout: 15000 });
+    const txt = await g.page.textContent("#tryon-reason");
+    const live = await g.page.evaluate(() => window.__jtTryonLive);
+    return { g, txt, live };
+  }
+  const g402 = await gatePage(402, "balance_empty");
+  ok(/额度已用完|Credits ran out/.test(g402.txt) && !/连接失败|服务暂时不可用|Connection failed|unavailable/.test(g402.txt) && g402.live === false, "token 402 balance_empty -> clear credit message, no try-on", g402.txt);
+  await sleep(300);
+  ok(g402.g.usageHits.length === 0, "token 402: no heartbeat started");
+  await g402.g.ctx.close();
+  const g403 = await gatePage(403, "cabin_disabled");
+  ok(/停用|disabled/.test(g403.txt) && !/连接失败|Connection failed/.test(g403.txt) && g403.live === false, "token 403 cabin_disabled -> clear disabled message, no try-on", g403.txt);
+  await g403.g.ctx.close();
+
+  const hbp = await newPage("?owner=0");
+  await tryOnCard(hbp.page, 0);
+  await hbp.page.waitForFunction(() => window.__jtTryonLive === true, null, { timeout: 15000 });
+  const hbState = await hbp.page.evaluate(() => window.__jtHb.state());
+  ok(hbState.active && hbState.sessionId === "test-session" && hbState.intervalS === 15, "try-on connect uses usage_session_id / heartbeat_interval_s from the token response", JSON.stringify(hbState));
+  await hbp.page.evaluate(() => window.__jtHb.tick());
+  await sleep(300);
+  ok(hbp.usageHits.length === 1 && JSON.parse(hbp.usageHits[0]).seq === 0 && JSON.parse(hbp.usageHits[0]).session_id === "test-session", "heartbeat POST sent with session id, seq 0", JSON.stringify(hbp.usageHits));
+  ok(hbp.mock.legacy.length === 0, "legacy /api/usage (60 s capped) is never used by preview-card");
+  hbp.mock.hbContinue = false; hbp.mock.hbReason = "balance_empty";
+  await hbp.page.evaluate(() => window.__jtHb.tick());
+  await hbp.page.waitForFunction(() => window.__jtTryonLive === false, null, { timeout: 8000 }).catch(() => {});
+  await sleep(500);
+  const hbTxt = await hbp.page.textContent("#tryon-reason");
+  ok(await hbp.page.evaluate(() => window.__jtTryonLive === false && window.__jtHb.state().active === false), "heartbeat continue:false stops the try-on");
+  ok(/额度已用完|Credits ran out/.test(hbTxt || ""), "continue:false shows the balance message", hbTxt);
+  ok(hbp.usageHits.length === 2, "no final beat after continue:false (server already ended it)", String(hbp.usageHits.length));
+  await hbp.ctx.close();
+  const u0 = await newPage("?usage=0&owner=0"); // legacy param must now be inert
   await tryOnCard(u0.page, 0);
   await u0.page.waitForFunction(() => window.__jtTryonLive === true, null, { timeout: 15000 });
   await u0.page.click("#btn-end");
   await u0.page.waitForFunction(() => !document.getElementById("end-overlay").classList.contains("hidden"), null, { timeout: 8000 });
   await sleep(400);
-  ok(u0.usageHits.length === 0, "?usage=0 never posts UsageClient start/stop", JSON.stringify(u0.usageHits));
+  ok(u0.usageHits.length >= 1 && /"final":true/.test(u0.usageHits.join()), "?usage=0 is inert: metering still reports (final heartbeat on End)", JSON.stringify(u0.usageHits));
   await u0.ctx.close();
+
+  // OBS confirmation: 1080p non-OBS webcam must get the generic crop
+  section("1920x1080 non-OBS webcam -> generic crop; OBS Virtual Camera label -> ROI");
+  const w1080 = await newPage("?owner=0", { testCam: "c922" });
+  await tryOnCard(w1080.page, 0);
+  await w1080.page.waitForFunction(() => window.__jtVtonStatus && window.__jtVtonStatus.videoWidth === 1920, null, { timeout: 15000 });
+  const w1080st = await w1080.page.evaluate(() => window.__jtVtonStatus);
+  ok(w1080st.status === "generic-cover" && w1080st.reason === "not-obs" && w1080st.obsConfirmed === false && w1080st.src.sw === 607.5, "C922 1920x1080 + preset ON -> generic crop (not-obs)", JSON.stringify(w1080st));
+  const w1080b = ((await w1080.page.textContent("#obs-preset-status")) || "") + " " + ((await w1080.page.textContent("#obs-preset-detail")) || "");
+  ok(/非 OBS/.test(w1080b), "badge shows non-OBS source", w1080b);
+  await w1080.ctx.close();
 
   // ---- P1-6 / P2-C / P2-D / P2-E (rereview4 F3c / E4 / E1 / E1b)
   section("P1-6: session end clears camera-off flag for the next visitor");
@@ -1453,7 +1622,7 @@ try {
 
   // ---- console cleanliness (main page + flow page)
   section("console");
-  const allErrors = [...errors, ...flow.errors, ...obsFlow.errors, ...late.errors, ...camPage.errors, ...staleExpand.errors, ...staleCam.errors, ...gumOff.errors, ...b2.errors, ...b3.errors, ...b6.errors, ...re.errors, ...v7.errors, ...v9.errors, ...v10.errors, ...offHint.errors, ...u0.errors, ...f3c.errors, ...autoEnd.errors, ...e4.errors, ...e1.errors, ...e1b.errors, ...staleTo.errors, ...p2e.errors, ...p17.errors, ...p17ch.errors, ...keep.errors, ...p2g.errors, ...p2h.errors, ...p2f.errors, ...p2fUrl.errors];
+  const allErrors = [...errors, ...flow.errors, ...obsFlow.errors, ...late.errors, ...camPage.errors, ...staleExpand.errors, ...staleCam.errors, ...gumOff.errors, ...b2.errors, ...b3.errors, ...b6.errors, ...re.errors, ...v7.errors, ...v9.errors, ...v10.errors, ...offHint.errors, ...u0.errors, ...w1080.errors, ...hbp.errors, ...f3c.errors, ...autoEnd.errors, ...e4.errors, ...e1.errors, ...e1b.errors, ...staleTo.errors, ...p2e.errors, ...p17.errors, ...p17ch.errors, ...keep.errors, ...p2g.errors, ...p2h.errors, ...p2f.errors, ...p2fUrl.errors];
   const unexpected = allErrors.filter((e) => !/live\.medhug\.ai|esm\.sh|Failed to load resource.*(net::ERR|404)/.test(e));
   ok(unexpected.length === 0, "zero console errors / pageerrors (expected mocked-network noise filtered)", unexpected.slice(0, 5).join(" | "));
   if (allErrors.length) console.log(`  (filtered ${allErrors.length - unexpected.length} expected network errors)`);

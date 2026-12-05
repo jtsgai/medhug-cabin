@@ -26,10 +26,13 @@ Useful query flags:
 - `?mode=1` / `?mode=2` / `?mode=full` — initial display mode
 - `?obs=off` — start with the OBS preset off
 - `?fps=20` — canvas capture frame rate (default 20)
-- `?usage=0` — do not report try-on minutes to `live.medhug.ai`
 - `?owner=0` — hide the owner minutes badge
 
-When an OBS / virtual camera is selected, the page requests `1920×1080` with `resizeMode: "none"` (no 9:16 aspectRatio) so Chrome does not pre-crop the landscape canvas. The ROI still applies only if the measured track is exactly 1920×1080; the badge detail shows `track.getSettings()` width × height for cabin verification.
+Metering: try-on minutes are reported by heartbeat (`usage-heartbeat.js`, contract: `POST https://live.medhug.ai/api/usage/heartbeat`). There is **no** URL param or client flag to turn billing off (the former public usage-off URL param was removed and is now inert) — whether a cabin is billed is decided by the server only (e.g. test cabins). The page takes `usage_session_id` / `heartbeat_interval_s` from the `/api/decart-token` response (random client id and 15 s if absent), sends `{feature:"tryon", session_id, seq, seconds}` every interval and a `final:true` beat on End / camera off / pagehide (`sendBeacon`, text/plain). Beats carry whole seconds (the fraction rides to the next beat; the final beat rounds up). Failed beats carry their seconds into the next `seq`; there is no 60 s cap. `continue:false` (or token `402 balance_empty` / `403 cabin_disabled`) ends try-on with a clear message. The root `usage-client.js` (60 s cap) is no longer loaded here.
+
+OBS crop: the fixed OBS ROI applies only when the OBS preset is on, the live track label is OBS Virtual Camera (`track.label`, not just the picked deviceId) **and** the measured source is 1920×1080. Other virtual cameras and normal 1080p webcams (e.g. C922) get the generic 9:16 cover crop; the badge shows `非 OBS 来源 · 通用裁切` (`obsConfirmed` is an explicit input of `computeVtonLayout`, default `false`).
+
+When an OBS Virtual Camera is selected, the page requests `1920×1080` with `resizeMode: "none"` (no 9:16 aspectRatio) so Chrome does not pre-crop the landscape canvas. The ROI still applies only if the measured track is exactly 1920×1080; the badge detail shows `track.getSettings()` width × height for cabin verification.
 
 ## Checks
 
