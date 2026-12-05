@@ -1,7 +1,9 @@
-// Shared try-on heartbeat metering (contract v2): ONE billing path, POST https://live.medhug.ai/api/usage
+// Shared media heartbeat metering (contract v2/v3): ONE billing path, POST https://live.medhug.ai/api/usage
 // (PR #10 body {feature, seconds 0..60, session_id, seq, final}) with a session issued by
-// POST /api/decart-token {feature:"tryon", metering:"heartbeat"}.
-// Used by BOTH the root TRY ON page (/app.js) and /preview-card/app.js.
+// POST /api/decart-token {feature:"tryon"|"kids"|"fx", metering:"heartbeat"}.
+// Used by the root TRY ON page (/app.js), /preview-card/app.js, /kids/app.js and /fx/app.js.
+// KIDS/FX only: createFeatureMetering() falls back to the legacy window.UsageClient (usage-client.js, unchanged)
+// when the token response has no usage_session_id (server older than contract v3). Never both for one run.
 // Part 1 (createHeartbeat & helpers) is DOM-free: Node can import this file. Part 2 (installBrowser /
 // fetchHeartbeatToken) is the small browser installer. Billing is decided by the server only:
 // nothing here (and no URL param) can switch metering off.
@@ -183,44 +185,69 @@ export function tokenErrorCode(status, body) {
   // 403 also covers e.g. a rejected cookie/origin ("forbidden"); only the explicit code means disabled.
   if (e === "cabin_disabled") return "cabin_disabled";
   if (status === 409 && e === "session_active") return "session_active";
+  if (status === 409 && e === "metering_required") return "metering_required";
   return "";
 }
 
-// Messages when the token is refused (before try-on starts).
+export const FEATURES = ["tryon", "kids", "fx"];
+const feat = (f) => (FEATURES.includes(f) ? f : "tryon");
+
+// Messages when the token is refused (before the transform starts). tryon texts are the original ones.
 export const TOKEN_TEXTS = {
   zh: {
     balance_empty: "额度已用完，请联系店员充值",
     cabin_disabled: "本试衣舱暂时停用",
     session_active: "试衣舱正在使用中，请稍后再试",
+    metering_required: "页面版本过旧，请刷新页面后重试",
   },
   en: {
     balance_empty: "Credits ran out - please ask staff to top up",
     cabin_disabled: "This cabin is currently disabled",
     session_active: "A try-on is already running in this cabin - please try again shortly",
+    metering_required: "This page is out of date - please reload and try again",
   },
 };
-export function tokenText(code, en) { return (TOKEN_TEXTS[en ? "en" : "zh"])[code] || ""; }
+const FEATURE_NAMES = { kids: { zh: "KIDS", en: "KIDS" }, fx: { zh: "特效", en: "FX" } };
+export function tokenText(code, en, feature = "tryon") {
+  const l = en ? "en" : "zh";
+  const f = feat(feature);
+  if (f !== "tryon" && code === "session_active") {
+    return en ? `${FEATURE_NAMES[f].en} is already running in this cabin - please try again shortly` : `${FEATURE_NAMES[f].zh} 正在使用中，请稍后再试`;
+  }
+  return TOKEN_TEXTS[l][code] || "";
+}
 
-// Messages when the server ends a running session.
+// Messages when the server ends a running session. tryon texts are the original ones.
 export const STOP_TEXTS = {
   zh: { balance_empty: "额度已用完，试衣已结束，请联系店员充值", cabin_disabled: "本试衣舱暂时停用，试衣已结束", session_ended: "试衣会话已结束，请重新开始" },
   en: { balance_empty: "Credits ran out - try-on ended. Please ask staff to top up", cabin_disabled: "This cabin is currently disabled - try-on ended", session_ended: "The try-on session has ended - please start again" },
 };
-export function stopText(reason, en) {
-  const t = STOP_TEXTS[en ? "en" : "zh"];
-  return t[reason] || t.session_ended;
+export function stopText(reason, en, feature = "tryon") {
+  const f = feat(feature);
+  if (f === "tryon") { const t = STOP_TEXTS[en ? "en" : "zh"]; return t[reason] || t.session_ended; }
+  const n = FEATURE_NAMES[f][en ? "en" : "zh"];
+  if (en) {
+    if (reason === "balance_empty") return `Credits ran out - ${n} ended. Please ask staff to top up`;
+    if (reason === "cabin_disabled") return `This cabin is currently disabled - ${n} ended`;
+    return `The ${n} session has ended - please start again`;
+  }
+  if (reason === "balance_empty") return `额度已用完，${n} 已结束，请联系店员充值`;
+  if (reason === "cabin_disabled") return `本试衣舱暂时停用，${n} 已结束`;
+  return `${n} 会话已结束，请重新开始`;
 }
 
 // ---- browser wiring ----
-const isEn = () => { try { return (localStorage.getItem("jt_lang") || "zh") === "en"; } catch (_) { return false; } };
+// Language: tryon follows jt_lang (default zh). KIDS/FX pages are English UIs: English unless jt_lang is explicitly "zh".
+const isEn = (dflt = false) => { try { const l = localStorage.getItem("jt_lang"); return l ? l === "en" : dflt; } catch (_) { return dflt; } };
 
-// POST /api/decart-token for heartbeat metering. Throws Error(code) for 402/403/409 gates, Error("服务暂时不可用") otherwise.
-export async function fetchHeartbeatToken(win = window) {
-  const response = await fetch(TOKEN_URL, {
+// POST /api/decart-token {feature, metering:"heartbeat"}. Returns {token, sessionId|null, intervalS}.
+// Throws Error(code) for 402/403/409 gates, Error("服务暂时不可用") otherwise.
+export async function requestHeartbeatToken(feature = "tryon", fetchImpl = (...a) => fetch(...a)) {
+  const response = await fetchImpl(TOKEN_URL, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ feature: "tryon", metering: "heartbeat" }),
+    body: JSON.stringify({ feature: feat(feature), metering: "heartbeat" }),
   });
   if (!response.ok) {
     let body = null;
@@ -231,11 +258,22 @@ export async function fetchHeartbeatToken(win = window) {
   try { data = await response.json(); } catch (_) { /* ignore */ }
   const parsed = parseTokenResponse(data);
   if (!parsed.token) throw new Error("服务暂时不可用");
+  return parsed;
+}
+
+// TRY ON: hands the session to window.__jtHb and returns the token string.
+export async function fetchHeartbeatToken(win = window) {
+  const parsed = await requestHeartbeatToken("tryon");
   win.__jtHb.setPending({ sessionId: parsed.sessionId, intervalS: parsed.intervalS });
   return parsed.token;
 }
 
-export function installBrowser(win = window) {
+/**
+ * Browser installer. opts.feature ("tryon" default), opts.onStop(reason) (default: the TRY ON hooks).
+ * Installs window.__jtHb and a pagehide beacon.
+ */
+export function installBrowser(win = window, opts = {}) {
+  const feature = feat(opts.feature);
   const sender = async (body) => {
     const r = await fetch(USAGE_URL, {
       method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true,
@@ -250,22 +288,61 @@ export function installBrowser(win = window) {
   };
   let pending = null; // from the latest /api/decart-token response
   const hb = createHeartbeat({
-    send: sender, beacon,
+    feature, send: sender, beacon,
     // Test hook (clock only; cannot disable metering): window.__jtHbNow = () => ms.
     now: () => (typeof win.__jtHbNow === "function" ? win.__jtHbNow() : Date.now()),
-    onStop: (reason) => {
+    onStop: opts.onStop || ((reason) => {
       win.__jtTryonReason?.(stopText(reason, isEn()));
       try { win.__jtEndTryon?.(); } catch (_) { /* ignore */ }
-    },
+    }),
   });
   win.__jtHb = {
     setPending(p) { pending = p; },
     start() { const p = pending; pending = null; return hb.start({ sessionId: p && p.sessionId, intervalS: p && p.intervalS }); },
-    stop() { return hb.stop(); },
+    stop(o) { return hb.stop(o); },
     tick: () => hb.tick(),
     settled: () => hb.settled(),
     state: () => hb.state(),
   };
   win.addEventListener("pagehide", () => { hb.stop({ viaBeacon: true }); });
   return win.__jtHb;
+}
+
+/**
+ * KIDS / FX controller: one run = token -> connect -> transform -> stop. The metering mode is decided PER RUN
+ * from the token response:
+ *   usage_session_id present -> "session": heartbeat metering only (seq 0 right after connect), legacy never used.
+ *   usage_session_id absent  -> "legacy": exactly today's window.UsageClient.start(feature) (before connect) /
+ *                               stop(feature), no session beats (server older than contract v3).
+ * @param {{feature:"kids"|"fx", onStop:(reason:string, message:string)=>void, en?:boolean}} o
+ */
+export function createFeatureMetering(win, o) {
+  const feature = feat(o.feature);
+  const en = () => isEn(o.en !== false);
+  const hb = installBrowser(win, { feature, onStop: (reason) => { mode = null; o.onStop(reason, stopText(reason, en(), feature)); } });
+  let mode = null; // null | "session" | "legacy"
+  return {
+    // Token request. Throws Error(code); use tokenMessage(code) for the text.
+    async token() {
+      mode = null;
+      const p = await requestHeartbeatToken(feature);
+      hb.setPending({ sessionId: p.sessionId, intervalS: p.intervalS });
+      mode = p.sessionId ? "session" : "legacy";
+      return p.token;
+    },
+    tokenMessage(code) { return tokenText(code, en(), feature); },
+    mode: () => mode,
+    // Legacy only: call where the old code called UsageClient.start (before realtime.connect).
+    beforeConnect() { if (mode === "legacy") { try { win.UsageClient?.start(feature); } catch (_) { /* never interrupts */ } } },
+    // Session only: call the moment realtime.connect() has resolved.
+    afterConnect() { if (mode === "session") hb.start(); },
+    // Any end (stop/end/disconnect/camera off/connect failure). Idempotent. Not awaited by callers that must stay snappy.
+    stop(opt) {
+      const m = mode; mode = null;
+      if (m === "session") return hb.stop(opt);
+      if (m === "legacy") { try { win.UsageClient?.stop(feature, !!(opt && opt.viaBeacon)); } catch (_) { /* ignore */ } }
+      return Promise.resolve(null);
+    },
+    hb,
+  };
 }
