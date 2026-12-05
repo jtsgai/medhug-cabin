@@ -3,6 +3,7 @@
 // (a silent miss would e.g. leave the raw 1920x1080 stream wired to Lucy or break asset paths).
 // Idle-camera policy after session end: CAM_AFTER_SESSION in preview-card/cam-gate.js
 // (default "on"; flip that one line, or pass ?camAfterSession=keep|on).
+import { installBrowser as installHeartbeat, parseTokenResponse, tokenErrorCode } from "./usage-heartbeat.js";
 const SITE = new URL("../", location.href).href; // parent of /preview-card/, e.g. https://host/
 const APP_SRC = "https://cdn.jsdelivr.net/gh/jtsgai/medhug-cabin@424f015159b7b2cca6cacb471eaf6aae439bc1ab/app.js";
 
@@ -14,6 +15,8 @@ function reasonFromError(err) {
     denied: "Camera permission denied",
     timeout: "Connection timed out",
     credit: "Insufficient credits",
+    balanceEmpty: "Credits ran out - please ask staff to top up",
+    cabinDisabled: "This cabin is currently disabled",
     unavailable: "Service temporarily unavailable",
     fail: "Connection failed",
   } : {
@@ -22,6 +25,8 @@ function reasonFromError(err) {
     denied: "摄像头未允许",
     timeout: "连接超时",
     credit: "额度不足",
+    balanceEmpty: "额度已用完，请联系店员充值",
+    cabinDisabled: "本试衣舱暂时停用",
     unavailable: "服务暂时不可用",
     fail: "连接失败",
   };
@@ -36,6 +41,9 @@ function reasonFromError(err) {
   const weak = !cur || /^no camera stream$/i.test(cur);
   if (weak) add(window.__jtLastCamError);
   const blob = parts.join(" ").toLowerCase();
+  // Server gate (token endpoint): specific, user-facing messages instead of a generic failure.
+  if (blob.includes("balance_empty")) return texts.balanceEmpty;
+  if (blob.includes("cabin_disabled")) return texts.cabinDisabled;
   // No-frame / portrait timeout must be classified before generic "timeout".
   if (blob.includes("camnoframe") || blob.includes("no camera frames") || blob.includes("无画面") || blob.includes("no camera picture")) return texts.noFrame;
   // Busy / in-use before permission: "no camera stream" used to be misread as 摄像头未允许 (P2-B).
@@ -50,15 +58,23 @@ function reasonFromError(err) {
   return texts.fail;
 }
 window.__jtTryonReasonFrom = reasonFromError;
+installHeartbeat(window);
 window.__jtFreshDecartToken = async () => {
   const response = await fetch("https://live.medhug.ai/api/decart-token", {
     method: "POST",
     credentials: "include",
   });
-  if (!response.ok) throw new Error(response.status === 402 ? "额度不足" : "服务暂时不可用");
-  const data = await response.json();
-  if (!data.token) throw new Error("服务暂时不可用");
-  return data.token;
+  if (!response.ok) {
+    let body = null;
+    try { body = await response.json(); } catch (_) { /* ignore */ }
+    const code = tokenErrorCode(response.status, body);
+    throw new Error(code || "服务暂时不可用");
+  }
+  const parsed = parseTokenResponse(await response.json());
+  if (!parsed.token) throw new Error("服务暂时不可用");
+  // Heartbeat session id / interval from the server (used when try-on actually connects).
+  window.__jtHb.setPending({ sessionId: parsed.sessionId, intervalS: parsed.intervalS });
+  return parsed.token;
 };
 
 // Connection generation: a late realtime.connect() after timeout / End / camera-off must disconnect
@@ -121,14 +137,14 @@ code = patch(code, "token-inject",
   'const e=models.realtime("lucy-vton-latest"),__jtTok=await window.__jtFreshDecartToken(),n=createDecartClient({apiKey:__jtTok})');
 // Lucy gets the 720x1280 canvas stream, never the raw camera stream (throws if it is not ready).
 code = patch(code, "connect-input", "n.realtime.connect(localStream,{", "n.realtime.connect(window.__jtRequireVtonIn(),{");
-code = patch(code, "disconnect-usage", "function disconnectApi(){", 'function disconnectApi(){window.__jtConn.invalidate();window.UsageClient?.stop("tryon");');
+code = patch(code, "disconnect-usage", "function disconnectApi(){", 'function disconnectApi(){window.__jtConn.invalidate();window.__jtHb?.stop();');
 // NOTE: the root app.js pattern starts with "if(" but in the pinned core this check is the tail of a comma
 // expression (`if(enterTryOnUiPreview(t),...,!DECART_API_KEY||...)`), so the root replace never matched. It is
 // harmless there only because DECART_API_KEY is "fresh". Here we match the real text so the early return is gone.
 code = patch(code, "skip-empty-key",
   '!DECART_API_KEY||"YOUR_API_KEY_HERE"===DECART_API_KEY)return showApiCreditHint(!0),void setStatusKey("status_camera");setStatusKey("status_connecting");try{',
   '!1)return;setStatusKey("status_connecting");try{');
-code = patch(code, "end-usage", "function endSession(){", 'function endSession(){window.__jtConn.invalidate();window.UsageClient?.stop("tryon");');
+code = patch(code, "end-usage", "function endSession(){", 'window.__jtEndTryon=()=>endSession();function endSession(){window.__jtConn.invalidate();window.__jtHb?.stop();');
 code = patch(code, "toast-reason",
   'toast(String(t&&t.message||t||"API连接失败").slice(0,80))',
   'window.__jtTryonReason?.(window.__jtTryonReasonFrom?.(t)||"连接失败")');
@@ -180,17 +196,16 @@ code = patch(code, "timeout-error-text",
 code = patch(code, "connect-catch-invalidate",
   '}catch(t){if(console.warn("[JT] API connect failed",t)',
   '}catch(t){if(!window.__jtConn.isCurrent(__gen))return;window.__jtConn.invalidate();if(console.warn("[JT] API connect failed",t)');
-const usageOn = new URLSearchParams(location.search).get("usage") !== "0";
 code = patch(code, "race-succeed",
   'clearTimeout(n),showApiCreditHint(!1),setStatusKey("status_live",!0)',
   'clearTimeout(n);if(!window.__jtConn.succeed(__gen))return;showApiCreditHint(!1),setStatusKey("status_live",!0)'
-    + (usageOn ? ',window.UsageClient?.start("tryon")' : ""));
+    + ',window.__jtHb?.start()');
 code = patch(code, "confirm-try-guard",
   "async function confirmTryOn(){const t=pendingGarmentId;",
   "async function confirmTryOn(){if(window.__jtConn.connecting)return;const t=pendingGarmentId;");
 code = patch(code, "toggle-camera-off",
   "async function toggleCamera(){if(cameraEnabled){cameraEnabled=!1,localStream&&(localStream.getTracks().forEach(t=>t.stop()),localStream=null);const t=$(\"#video-output\");if(t&&(t.srcObject=null),realtimeClient){try{realtimeClient.disconnect()}catch(t){}realtimeClient=null,apiConnected=!1}setCameraOffStage(!0)}else",
-  "async function toggleCamera(){if(cameraEnabled){cameraEnabled=!1,window.__jtCamGate?.markOff(!0),window.__jtConn.invalidate(),setStatusKey(\"status_camera\"),window.UsageClient?.stop(\"tryon\"),localStream&&(localStream.getTracks().forEach(t=>t.stop()),localStream=null);const t=$(\"#video-output\");if(t&&(t.srcObject=null),realtimeClient){try{realtimeClient.disconnect()}catch(t){}realtimeClient=null,apiConnected=!1}window.jtPortraitIn?.(null),setCameraOffStage(!0)}else");
+  "async function toggleCamera(){if(cameraEnabled){cameraEnabled=!1,window.__jtCamGate?.markOff(!0),window.__jtConn.invalidate(),setStatusKey(\"status_camera\"),window.__jtHb?.stop(),localStream&&(localStream.getTracks().forEach(t=>t.stop()),localStream=null);const t=$(\"#video-output\");if(t&&(t.srcObject=null),realtimeClient){try{realtimeClient.disconnect()}catch(t){}realtimeClient=null,apiConnected=!1}window.jtPortraitIn?.(null),setCameraOffStage(!0)}else");
 
 code = patch(code, "restore-cam-user-off",
   "async function restoreLocalCamera(){try{const e=$(\"#video-output\");e&&(e.srcObject=null);",
