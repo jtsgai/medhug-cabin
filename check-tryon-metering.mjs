@@ -175,7 +175,7 @@ section("static checks (root files)");
   const app = readFileSync(path.join(REPO, "app.js"), "utf8");
   const shared = readFileSync(path.join(REPO, "usage-heartbeat.js"), "utf8");
   ok(!/UsageClient/.test(app), "root app.js no longer calls the dead UsageClient.stop(\"tryon\")");
-  ok(app.includes('from "./usage-heartbeat.js"') && app.includes("fetchHeartbeatToken") && app.includes("installHeartbeat(window)"), "root app.js uses the shared heartbeat module");
+  ok(app.includes('from "./usage-heartbeat.js?v=m3"') && app.includes("fetchHeartbeatToken") && app.includes("installHeartbeat(window)"), "root app.js uses the shared heartbeat module");
   ok(app.includes(`@${PINNED_SHA}/app.js`), "root app.js still loads the pinned core @424f015 (jsDelivr pin unchanged)");
   ok(!/searchParams|location\.search|URLSearchParams|usage=0/.test(shared + app), "no URL param / flag can switch metering off");
   ok(!/sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}/.test(shared + app + readFileSync(fileURLToPath(import.meta.url), "utf8")), "no key/token-looking strings in the touched root files");

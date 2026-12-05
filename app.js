@@ -1,6 +1,6 @@
 // Root TRY ON loader: fetches the SAME pinned core (jsDelivr @424f015, NOT changed) and patches it in memory.
 // Metering: shared /usage-heartbeat.js (contract v2, POST https://live.medhug.ai/api/usage). See METERING.md.
-import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "./usage-heartbeat.js";
+import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "./usage-heartbeat.js?v=m3";
 const origin = location.origin + location.pathname.replace(/[^/]+$/, "");
 const APP_SRC = "https://cdn.jsdelivr.net/gh/jtsgai/medhug-cabin@424f015159b7b2cca6cacb471eaf6aae439bc1ab/app.js";
 const isEn = () => { try { return (localStorage.getItem("jt_lang") || "zh") === "en"; } catch (_) { return false; } };

@@ -3,7 +3,7 @@
 // (a silent miss would e.g. leave the raw 1920x1080 stream wired to Lucy or break asset paths).
 // Idle-camera policy after session end: CAM_AFTER_SESSION in preview-card/cam-gate.js
 // (default "on"; flip that one line, or pass ?camAfterSession=keep|on).
-import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "../usage-heartbeat.js"; // shared with the root TRY ON page
+import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "../usage-heartbeat.js?v=m3"; // shared with the root TRY ON page
 const SITE = new URL("../", location.href).href; // parent of /preview-card/, e.g. https://host/
 const APP_SRC = "https://cdn.jsdelivr.net/gh/jtsgai/medhug-cabin@424f015159b7b2cca6cacb471eaf6aae439bc1ab/app.js";
 

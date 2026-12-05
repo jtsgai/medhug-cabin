@@ -1,6 +1,6 @@
 import { createDecartClient, models } from "https://esm.sh/@decartai/sdk";
 import { STR } from "./i18n.js";
-import { createFeatureMetering } from "../usage-heartbeat.js"; // shared heartbeat metering (contract v3) + legacy fallback
+import { createFeatureMetering } from "../usage-heartbeat.js?v=m3"; // shared heartbeat metering (contract v3) + legacy fallback
 
 const $ = (s) => document.querySelector(s);
 

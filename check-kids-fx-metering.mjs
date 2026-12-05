@@ -93,7 +93,7 @@ section("static checks (KIDS/FX wiring, untouched files)");
 {
   const kids = read("kids/app.js"), fx = read("fx/app.js"), shared = read("usage-heartbeat.js");
   for (const [name, src, feat] of [["kids/app.js", kids, "kids"], ["fx/app.js", fx, "fx"]]) {
-    ok(src.includes('from "../usage-heartbeat.js"') && src.includes(`feature: "${feat}"`) && src.includes("createFeatureMetering"), `${name} uses the shared heartbeat module with feature "${feat}"`);
+    ok(src.includes('from "../usage-heartbeat.js?v=m3"') && src.includes(`feature: "${feat}"`) && src.includes("createFeatureMetering"), `${name} uses the shared heartbeat module with feature "${feat}"`);
     ok(!/UsageClient/.test(src.replace(/\/\/.*$/gm, "")), `${name} does not call UsageClient directly (only through the per-run fallback)`);
     ok(src.includes("metering.beforeConnect()") && src.includes("metering.afterConnect()") && src.includes("metering.stop("), `${name}: beforeConnect / afterConnect / stop wired`);
     ok(/addEventListener\("beforeunload"[^\n]*metering\.stop\(\{ viaBeacon: true \}\)/.test(src), `${name}: beforeunload sends the final via beacon`);
