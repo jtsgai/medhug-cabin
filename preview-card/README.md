@@ -28,7 +28,7 @@ Useful query flags:
 - `?fps=20` — canvas capture frame rate (default 20)
 - `?owner=0` — hide the owner minutes badge
 
-Metering: try-on minutes are reported by heartbeat (`usage-heartbeat.js`, contract: `POST https://live.medhug.ai/api/usage/heartbeat`). There is **no** URL param or client flag to turn billing off (the former public usage-off URL param was removed and is now inert) — whether a cabin is billed is decided by the server only (e.g. test cabins). The page takes `usage_session_id` / `heartbeat_interval_s` from the `/api/decart-token` response (random client id and 15 s if absent), sends `{feature:"tryon", session_id, seq, seconds}` every interval and a `final:true` beat on End / camera off / pagehide (`sendBeacon`, text/plain). Beats carry whole seconds (the fraction rides to the next beat; the final beat rounds up). Failed beats carry their seconds into the next `seq`; there is no 60 s cap. `continue:false` (or token `402 balance_empty` / `403 cabin_disabled`) ends try-on with a clear message. The root `usage-client.js` (60 s cap) is no longer loaded here.
+Metering: try-on minutes are reported by the **shared** heartbeat module `../usage-heartbeat.js` (also used by the root TRY ON page; see `../METERING.md`). Contract v2: the token request is `POST https://live.medhug.ai/api/decart-token` with `{feature:"tryon", metering:"heartbeat"}`; beats go to `POST https://live.medhug.ai/api/usage` as `{feature:"tryon", session_id, seq, seconds, final}` (session id / interval come from the token response). `seq 0` (0 s, `final:false`) is sent the moment `realtime.connect()` resolves, before `applyGarment`; then every `heartbeat_interval_s` with whole seconds ≤ 60 (the fraction is carried). A failed beat is resent with the same seq and body (never renumbered); accrued time > 60 s is split into sequential beats. `final:true` on End / camera off / disconnect / session end, via `sendBeacon` (text/plain) on `pagehide`. Stops on `continue:false`, 402 and the 409 codes `sequence_conflict` / `session_closed` / `unknown_session` / `session_expired`. Token refusals show clear zh/en messages: 402 `balance_empty`, 403 `cabin_disabled`, 409 `session_active`. There is **no** URL param or client flag to turn billing off; the server decides. The root `usage-client.js` (60 s cap) is not loaded here.
 
 OBS crop: the fixed OBS ROI applies only when the OBS preset is on, the live track label is OBS Virtual Camera (`track.label`, not just the picked deviceId) **and** the measured source is 1920×1080. Other virtual cameras and normal 1080p webcams (e.g. C922) get the generic 9:16 cover crop; the badge shows `非 OBS 来源 · 通用裁切` (`obsConfirmed` is an explicit input of `computeVtonLayout`, default `false`).
 
@@ -42,6 +42,9 @@ node preview-card/check-preview-card.mjs --no-browser
 
 # also headless Chromium @ 1440×2560, dpr 1.5
 PREVIEW_CARD_SHOTS=/tmp/preview-card-shots node preview-card/check-preview-card.mjs
+
+# shared heartbeat module + ROOT TRY ON metering (headless Chrome, live.medhug.ai mocked)
+node check-tryon-metering.mjs
 ```
 
 Playwright is not a repo dependency. The script uses a machine-local Playwright/Chromium if present.
@@ -57,4 +60,4 @@ These require the Windows 86" cabin and must be done on site:
 
 ## Files
 
-All new code lives in this folder. The pinned try-on core is still loaded from jsDelivr (`jtsgai/medhug-cabin@424f015…`) and patched in memory (paths, token, canvas input, layout no-op).
+All new route code lives in this folder; the heartbeat module is shared at the repo root (`../usage-heartbeat.js`). The pinned try-on core is still loaded from jsDelivr (`jtsgai/medhug-cabin@424f015…`) and patched in memory (paths, token, canvas input, layout no-op).

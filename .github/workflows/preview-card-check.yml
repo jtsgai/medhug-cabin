@@ -1,14 +1,14 @@
-# CI for the isolated /preview-card/ route only.
+# CI for the /preview-card/ route and the shared TRY ON metering (root app.js + usage-heartbeat.js).
 # Read-only: no secrets, no deploy, no Pages publish. Runs the same checks as
-# `node preview-card/check-preview-card.mjs` locally (unit + static + headless Chrome).
-name: preview-card check
+# `node preview-card/check-preview-card.mjs` and `node check-tryon-metering.mjs` locally.
+name: preview-card + tryon metering check
 
 on:
   push:
     branches: ["feat/preview-card-ui"]
-    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "METERING.md"]
   pull_request:
-    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "METERING.md"]
   workflow_dispatch:
 
 permissions:
@@ -31,7 +31,9 @@ jobs:
         with:
           node-version: "20"
       - name: Unit + static checks
-        run: node preview-card/check-preview-card.mjs --no-browser
+        run: |
+          node preview-card/check-preview-card.mjs --no-browser
+          node check-tryon-metering.mjs --no-browser
       - name: Install Playwright (uses the runner's system Google Chrome; no browser download)
         run: npm install --global playwright@1.58.2
       - name: Headless Chrome checks
@@ -41,6 +43,7 @@ jobs:
         run: |
           export PLAYWRIGHT_MODULE="$(npm root -g)/playwright"
           node preview-card/check-preview-card.mjs
+          node check-tryon-metering.mjs
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
