@@ -16,8 +16,8 @@ import {
   STATUS_OBS_CONTAIN, STATUS_GENERIC_COVER, isObsVirtualCameraLabel,
 } from "./vton-in-math.js";
 import {
-  createHeartbeat, parseTokenResponse, tokenErrorCode, resolveIntervalS, stopText, DEFAULT_INTERVAL_S,
-} from "./usage-heartbeat.js";
+  createHeartbeat, parseTokenResponse, tokenErrorCode, resolveIntervalS, stopText, tokenText, DEFAULT_INTERVAL_S,
+} from "../usage-heartbeat.js"; // shared with the root TRY ON page (full unit tests: ../check-tryon-metering.mjs)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -81,100 +81,24 @@ section("computeVtonLayout (Node, no DOM)");
 }
 
 // ------------------------------------------------------------------ 1b. unit: usage heartbeat
-section("usage heartbeat (Node, no DOM)");
+section("usage heartbeat: shared module smoke (full suite in check-tryon-metering.mjs)");
 {
-  const mk = (over = {}) => {
-    const sent = [];
-    const clock = { t: 1_000_000 };
-    const timers = [];
-    const o = {
-      sent, clock, timers, responses: [], beacons: [], stops: [],
-    };
-    const hb = createHeartbeat({
-      now: () => clock.t,
-      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-      clearTimer: () => {},
-      send: async (body) => { sent.push(body); const r = o.responses.shift(); if (r === "fail") throw new Error("net"); return r || { ok: true, status: 200, json: { ok: true, continue: true } }; },
-      beacon: (body) => { o.beacons.push(body); return true; },
-      onStop: (r) => o.stops.push(r),
-      ...over,
-    });
-    o.hb = hb;
-    return o;
-  };
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-1", intervalS: 15 });
-    ok(t.timers[0].ms === 15000, "interval from server (15s) arms the timer");
-    t.clock.t += 15000; await t.hb.tick();
-    t.clock.t += 15000; await t.hb.tick();
-    t.clock.t += 15000; await t.hb.tick();
-    ok(t.sent.map((b) => b.seq).join() === "0,1,2", "seq increments 0,1,2", JSON.stringify(t.sent));
-    ok(t.sent.every((b) => b.feature === "tryon" && b.session_id === "s-1" && b.seconds === 15 && b.final === undefined), "each beat: feature tryon, session id, 15 s, no final");
-    t.clock.t += 7000; await t.hb.stop();
-    const f = t.sent[3];
-    ok(f.seq === 3 && f.final === true && f.seconds === 7, "final beat: next seq, final:true, remaining 7 s", JSON.stringify(f));
-    ok(!t.hb.isActive() && (await t.hb.stop()) === null && t.sent.length === 4, "stop is idempotent (no second final)");
-  }
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-2", intervalS: 15 });
-    t.responses.push("fail", { ok: false, status: 500, json: null });
-    t.clock.t += 15000; await t.hb.tick(); // network error
-    t.clock.t += 15000; await t.hb.tick(); // 500
-    t.clock.t += 15000; await t.hb.tick(); // ok, carries 15+15+15
-    ok(t.sent.map((b) => b.seconds).join() === "15,30,45" && t.sent.map((b) => b.seq).join() === "0,1,2", "failed beats carry seconds forward to the next seq", JSON.stringify(t.sent));
-    t.clock.t += 5000; await t.hb.tick();
-    ok(t.sent[3].seconds === 5, "after a successful beat the carry is cleared");
-    t.responses.push("fail"); t.clock.t += 10000; await t.hb.tick();
-    t.clock.t += 2000; await t.hb.stop();
-    ok(t.sent[5].final === true && t.sent[5].seconds === 12, "final beat includes carried seconds of a failed beat", JSON.stringify(t.sent[5]));
-  }
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-3", intervalS: 15 });
-    t.responses.push({ ok: true, status: 200, json: { ok: true, continue: false, reason: "balance_empty" } });
-    t.clock.t += 15000; await t.hb.tick();
-    ok(t.stops.join() === "balance_empty" && !t.hb.isActive(), "continue:false stops the session and reports the reason");
-    t.clock.t += 15000; await t.hb.tick(); await t.hb.stop();
-    ok(t.sent.length === 1, "no further beats / final after continue:false", String(t.sent.length));
-  }
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-4", intervalS: 15 });
-    t.clock.t += 20000; await t.hb.stop({ viaBeacon: true });
-    ok(t.beacons.length === 1 && t.beacons[0].final === true && t.beacons[0].seconds === 20 && t.sent.length === 0, "pagehide: final beat goes through sendBeacon");
-  }
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-5", intervalS: 15 });
-    let n = 0; for (let i = 0; i < 200; i++) { t.clock.t += 15000; await t.hb.tick(); n++; } // 50 minutes
-    const total = t.sent.reduce((a, b) => a + b.seconds, 0);
-    ok(t.sent.length === 200 && total === 3000 && t.hb.isActive(), "no 60 s cap: 50 min session keeps beating, total 3000 s", String(total));
-  }
-  {
-    const t = mk(); t.hb.start({ sessionId: "s-7", intervalS: 15 });
-    for (let i = 0; i < 4; i++) { t.clock.t += 15400; await t.hb.tick(); } // 61.6 s of real time
-    t.clock.t += 300; await t.hb.stop(); // 61.9 s total
-    const secs = t.sent.map((b) => b.seconds);
-    ok(secs.every((x) => Number.isInteger(x)), "beats carry whole seconds only (server rounds each beat up)", secs.join());
-    ok(secs.slice(0, 4).join() === "15,15,16,15" && secs[4] === 1 && secs.reduce((a, b) => a + b, 0) === 62, "fractions ride to the next beat; final rounds up (61.9 s -> 62 s)", secs.join());
-  }
-  {
-    let release; const gate = new Promise((r) => { release = r; });
-    const t = mk({ send: async (b) => { await gate; return { ok: true, status: 200, json: { continue: true } }; } });
-    t.hb.start({ sessionId: "s-6", intervalS: 15 });
-    t.clock.t += 15000; const a = t.hb.tick(); const b = t.hb.tick();
-    release(); await a; await b;
-    ok(t.hb.state().seq === 1, "overlapping ticks do not double-send");
-  }
-  {
-    const t = mk(); const id = t.hb.start({ intervalS: undefined });
-    ok(typeof id === "string" && id.length >= 16 && t.timers[0].ms === DEFAULT_INTERVAL_S * 1000, "no server session id/interval -> random client id, 15 s default");
-    ok(resolveIntervalS(0) === 15 && resolveIntervalS("x") === 15 && resolveIntervalS(1) === 5 && resolveIntervalS(999) === 60 && resolveIntervalS(20) === 20, "resolveIntervalS clamps/defaults");
-  }
+  const sent = []; const clock = { t: 1_000_000 };
+  const hb = createHeartbeat({ now: () => clock.t, setTimer: () => 1, clearTimer: () => {}, send: async (b) => { sent.push(b); return { ok: true, status: 200, json: { continue: true } }; }, beacon: () => true });
+  hb.start({ sessionId: "s-1", intervalS: 15 });
+  await hb.settled();
+  ok(sent.length === 1 && sent[0].seq === 0 && sent[0].seconds === 0 && sent[0].final === false && sent[0].feature === "tryon" && sent[0].session_id === "s-1", "start sends seq 0, 0 s, final:false immediately", JSON.stringify(sent));
+  clock.t += 15000; await hb.tick();
+  clock.t += 7000; await hb.stop();
+  ok(sent.map((b) => `${b.seq}:${b.seconds}:${b.final}`).join() === "0:0:false,1:15:false,2:7:true", "beats 0/15/7 s, final:true on stop", JSON.stringify(sent));
   const pr = parseTokenResponse({ token: "test-token", usage_session_id: "abc", heartbeat_interval_s: 10 });
   ok(pr.token === "test-token" && pr.sessionId === "abc" && pr.intervalS === 10, "parseTokenResponse reads usage_session_id / heartbeat_interval_s");
   const old = parseTokenResponse({ token: "test-token" });
-  ok(old.sessionId === null && old.intervalS === 15, "old token response (no new fields) still works");
+  ok(old.sessionId === null && old.intervalS === DEFAULT_INTERVAL_S, "old token response (no new fields) still works");
   ok(tokenErrorCode(403, { error: "forbidden" }) === "" && tokenErrorCode(403, null) === "", "tokenErrorCode: a plain 403 (cookie/origin guard) is not reported as cabin disabled");
-  ok(tokenErrorCode(402, { error: "balance_empty" }) === "balance_empty" && tokenErrorCode(403, { error: "cabin_disabled" }) === "cabin_disabled" && tokenErrorCode(500, null) === "" && tokenErrorCode(200, { error: "x" }) === "", "tokenErrorCode maps 402/403");
-  ok(/额度/.test(stopText("balance_empty", false)) && /停用/.test(stopText("cabin_disabled", false)) && /Credits/.test(stopText("balance_empty", true)), "stop texts per reason / language");
+  ok(tokenErrorCode(402, { error: "balance_empty" }) === "balance_empty" && tokenErrorCode(403, { error: "cabin_disabled" }) === "cabin_disabled" && tokenErrorCode(409, { error: "session_active" }) === "session_active" && tokenErrorCode(500, null) === "", "tokenErrorCode maps 402/403/409");
+  ok(/额度/.test(stopText("balance_empty", false)) && /Credits/.test(stopText("balance_empty", true)) && /使用中/.test(tokenText("session_active", false)) && /already running/.test(tokenText("session_active", true)), "stop / token texts per reason / language");
+  ok(resolveIntervalS(0) === 15 && resolveIntervalS(999) === 60, "resolveIntervalS clamps/defaults");
 }
 
 // ------------------------------------------------------------------ 2. static
@@ -200,14 +124,18 @@ for (const f of files.filter((f) => /\.(js|mjs)$/.test(f))) {
   ok(!/usage=0|usageOn|get\(["']usage["']\)/.test(runtime), "no ?usage=0 / usageOn metering bypass in runtime files");
   ok(!/usage=0/.test(read("README.md")), "README does not advertise a usage bypass");
   ok(!/UsageClient/.test(runtime), "preview-card no longer uses the 60 s-capped root UsageClient");
-  ok(!/searchParams|location\.search|URLSearchParams/.test(read("usage-heartbeat.js")), "usage-heartbeat.js reads no URL params / flags");
-  ok(app.includes("__jtHb?.start()") && app.includes("__jtHb?.stop()") && app.includes("usage-heartbeat.js"), "app.js wires heartbeat start/stop");
+  ok(!/searchParams|location\.search|URLSearchParams/.test(readFileSync(path.join(REPO, "usage-heartbeat.js"), "utf8")), "shared usage-heartbeat.js reads no URL params / flags");
+  ok(app.indexOf("__jtHb?.start()") > app.indexOf("connect-assign-gen") && app.indexOf("__jtHb?.start(),boostEndLater(),await applyGarment") > 0, "heartbeat starts right after connect resolves, before applyGarment");
+  ok(app.includes("__jtHb?.start()") && app.includes("__jtHb?.stop()") && app.includes("../usage-heartbeat.js"), "app.js wires heartbeat start/stop (shared ../usage-heartbeat.js)");
   // Fix 3: OBS ROI only for confirmed OBS sources.
   ok(/obsConfirmed/.test(read("vton-in.js")) && /isObsVirtualCameraLabel/.test(read("vton-in.js")) && /track\.label/.test(read("cam-gate.js")), "vton-in uses the live track label for OBS confirmation");
   ok(!/\/obs\|virtual/.test(read("cam-gate.js")), "cam-gate no longer treats any virtual camera as OBS");
   ok(app.includes('"../catalog.json"') && app.includes('"../layout.json"') && app.includes('"../assets/"'), "app.js rewrites to ../catalog.json, ../layout.json, ../assets/");
   ok(app.includes(`@${PINNED_SHA}/app.js`), "app.js loads the pinned core SHA");
-  ok(app.includes("https://live.medhug.ai/api/decart-token") && app.includes('credentials: "include"'), "fresh token fetch (credentials include)");
+  {
+    const shared = readFileSync(path.join(REPO, "usage-heartbeat.js"), "utf8");
+    ok(app.includes("fetchHeartbeatToken") && shared.includes("https://live.medhug.ai/api/decart-token") && shared.includes('credentials: "include"') && shared.includes('metering: "heartbeat"'), "fresh token fetch via shared module (credentials include, metering:heartbeat)");
+  }
   const reasonBody = app.slice(app.indexOf("function reasonFromError"), app.indexOf("window.__jtTryonReasonFrom")).replace(/\/\/.*$/gm, "");
   ok(reasonBody.indexOf('blob.includes("timeout")') < reasonBody.indexOf('blob.includes("credit")') && reasonBody.includes('blob.includes("timeout")') && reasonBody.includes('blob.includes("credit")'), "reasonFromError checks timeout before credit");
   ok(reasonBody.indexOf("notreadable") < reasonBody.indexOf("notallowed") && reasonBody.includes("texts.busy") && reasonBody.includes("texts.denied"), "reasonFromError classifies NotReadableError as busy, not permission");
@@ -259,11 +187,13 @@ for (const f of files.filter((f) => /\.(js|mjs)$/.test(f))) {
   try {
     names = [...git("diff", "--name-only", "origin/main").split("\n"), ...git("ls-files", "--others", "--exclude-standard").split("\n")].filter(Boolean);
   } catch (e) { ok(false, "git diff origin/main", String(e.message)); }
-  // The only allowed path outside preview-card/ is this route's own read-only CI workflow.
-  const allowed = (n) => n.startsWith("preview-card/") || n === ".github/workflows/preview-card-check.yml";
-  ok(names.length > 0 && names.every(allowed), "changed/untracked paths are ONLY under preview-card/ (+ its CI workflow)", names.filter((n) => !allowed(n)).join(", "));
+  // Allowed changes: preview-card/**, this route's read-only CI workflow, and EXACTLY these root files.
+  const ROOT_FILES = ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "METERING.md"];
+  const allowed = (n) => n.startsWith("preview-card/") || n === ".github/workflows/preview-card-check.yml" || ROOT_FILES.includes(n);
+  ok(names.length > 0 && names.every(allowed), "changed/untracked paths are ONLY preview-card/**, its CI workflow and the listed root files", names.filter((n) => !allowed(n)).join(", "));
+  ok(!names.some((n) => /^(kids|fx|stage|talk)\//.test(n) || n === "usage-client.js"), "kids/, fx/, stage/, talk/ and usage-client.js are untouched");
   const staged = git("diff", "--name-only", "--cached");
-  ok(staged === "" || staged.split("\n").every((n) => n.startsWith("preview-card/")), "nothing outside preview-card/ is staged");
+  ok(staged === "" || staged.split("\n").every(allowed), "nothing outside the allowed paths is staged");
   ok(!names.some((n) => /package(-lock)?\.json$|node_modules/.test(n)), "no package.json / node_modules added");
 }
 
@@ -383,7 +313,7 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   const page = await ctx.newPage();
   const errors = [];
   const usageHits = [];
-  const mock = { token: { status: 200, body: { token: "test-token", usage_session_id: "test-session", heartbeat_interval_s: 15 } }, hbContinue: true, hbReason: "balance_empty", legacy: [] };
+  const mock = { token: { status: 200, body: { token: "test-token", usage_session_id: "test-session", heartbeat_interval_s: 15 } }, hbContinue: true, hbReason: "balance_empty", tokenReqs: [] };
   page.on("console", (m) => { if (m.type() === "error") errors.push(`console.error: ${m.text()}`); });
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   const cors = (route, extra = {}) => ({
@@ -399,10 +329,9 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   await ctx.route("https://live.medhug.ai/**", async (r) => {
     const url = r.request().url();
     if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: cors(r) });
-    if (url.endsWith("/api/decart-token")) return r.fulfill({ status: mock.token.status, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.token.body) });
+    if (url.endsWith("/api/decart-token")) { mock.tokenReqs.push(r.request().postData()); return r.fulfill({ status: mock.token.status, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.token.body) }); }
     // Heartbeat metering (contract). usageHits keeps every metering POST body.
-    if (url.endsWith("/api/usage/heartbeat")) { usageHits.push(r.request().postData()); return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.hbContinue ? { ok: true, continue: true } : { ok: true, continue: false, reason: mock.hbReason }) }); }
-    if (url.endsWith("/api/usage")) { mock.legacy.push(r.request().postData()); return r.fulfill({ status: 204, headers: cors(r) }); }
+    if (url.endsWith("/api/usage")) { usageHits.push(r.request().postData()); return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify(mock.hbContinue ? { ok: true, continue: true } : { ok: true, continue: false, reason: mock.hbReason }) }); }
     if (url.endsWith("/api/cabin-owner")) return r.fulfill({ status: 200, contentType: "application/json", headers: cors(r), body: JSON.stringify({ used_minutes: 0 }) });
     return r.fulfill({ status: 404, headers: cors(r) });
   });
@@ -410,6 +339,7 @@ async function newPage(query = "", { stubs = true, testCam = "" } = {}) {
   await page.addInitScript(`
     window.__jtTestCam = ${JSON.stringify(testCam || "")};
     window.__counts = { gum: 0, capture: 0 };
+    window.__jtSkew = 0; window.__jtHbNow = () => Date.now() + window.__jtSkew; // test clock for the heartbeat
     window.__gumConstraints = [];
     window.__gumStreams = [];
     const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -1252,18 +1182,21 @@ try {
   await hbp.page.waitForFunction(() => window.__jtTryonLive === true, null, { timeout: 15000 });
   const hbState = await hbp.page.evaluate(() => window.__jtHb.state());
   ok(hbState.active && hbState.sessionId === "test-session" && hbState.intervalS === 15, "try-on connect uses usage_session_id / heartbeat_interval_s from the token response", JSON.stringify(hbState));
-  await hbp.page.evaluate(() => window.__jtHb.tick());
   await sleep(300);
-  ok(hbp.usageHits.length === 1 && JSON.parse(hbp.usageHits[0]).seq === 0 && JSON.parse(hbp.usageHits[0]).session_id === "test-session", "heartbeat POST sent with session id, seq 0", JSON.stringify(hbp.usageHits));
-  ok(hbp.mock.legacy.length === 0, "legacy /api/usage (60 s capped) is never used by preview-card");
+  const hb0 = hbp.usageHits.map((x) => JSON.parse(x));
+  ok(hb0.length === 1 && hb0[0].seq === 0 && hb0[0].seconds === 0 && hb0[0].final === false && hb0[0].session_id === "test-session" && hb0[0].feature === "tryon", "seq 0 (0 s, final:false, issued session) sent right after connect", JSON.stringify(hb0));
+  ok(JSON.stringify(JSON.parse(hbp.mock.tokenReqs[0])) === JSON.stringify({ feature: "tryon", metering: "heartbeat" }), "token request body is {feature:tryon, metering:heartbeat}", String(hbp.mock.tokenReqs[0]));
+  await hbp.page.evaluate(() => { window.__jtSkew += 15000; return window.__jtHb.tick(); });
+  await sleep(300);
+  ok(hbp.usageHits.length === 2 && JSON.parse(hbp.usageHits[1]).seq === 1 && JSON.parse(hbp.usageHits[1]).seconds === 15 && JSON.parse(hbp.usageHits[1]).final === false, "next heartbeat: seq 1, 15 s, final:false", JSON.stringify(hbp.usageHits));
   hbp.mock.hbContinue = false; hbp.mock.hbReason = "balance_empty";
-  await hbp.page.evaluate(() => window.__jtHb.tick());
+  await hbp.page.evaluate(() => { window.__jtSkew += 15000; return window.__jtHb.tick(); });
   await hbp.page.waitForFunction(() => window.__jtTryonLive === false, null, { timeout: 8000 }).catch(() => {});
   await sleep(500);
   const hbTxt = await hbp.page.textContent("#tryon-reason");
   ok(await hbp.page.evaluate(() => window.__jtTryonLive === false && window.__jtHb.state().active === false), "heartbeat continue:false stops the try-on");
   ok(/额度已用完|Credits ran out/.test(hbTxt || ""), "continue:false shows the balance message", hbTxt);
-  ok(hbp.usageHits.length === 2, "no final beat after continue:false (server already ended it)", String(hbp.usageHits.length));
+  ok(hbp.usageHits.length === 3, "no final beat after continue:false (server already ended it)", String(hbp.usageHits.length));
   await hbp.ctx.close();
   const u0 = await newPage("?usage=0&owner=0"); // legacy param must now be inert
   await tryOnCard(u0.page, 0);
