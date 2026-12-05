@@ -3,7 +3,7 @@
 // (a silent miss would e.g. leave the raw 1920x1080 stream wired to Lucy or break asset paths).
 // Idle-camera policy after session end: CAM_AFTER_SESSION in preview-card/cam-gate.js
 // (default "on"; flip that one line, or pass ?camAfterSession=keep|on).
-import { installBrowser as installHeartbeat, parseTokenResponse, tokenErrorCode } from "./usage-heartbeat.js";
+import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "../usage-heartbeat.js"; // shared with the root TRY ON page
 const SITE = new URL("../", location.href).href; // parent of /preview-card/, e.g. https://host/
 const APP_SRC = "https://cdn.jsdelivr.net/gh/jtsgai/medhug-cabin@424f015159b7b2cca6cacb471eaf6aae439bc1ab/app.js";
 
@@ -15,8 +15,9 @@ function reasonFromError(err) {
     denied: "Camera permission denied",
     timeout: "Connection timed out",
     credit: "Insufficient credits",
-    balanceEmpty: "Credits ran out - please ask staff to top up",
-    cabinDisabled: "This cabin is currently disabled",
+    balanceEmpty: tokenText("balance_empty", true),
+    cabinDisabled: tokenText("cabin_disabled", true),
+    sessionActive: tokenText("session_active", true),
     unavailable: "Service temporarily unavailable",
     fail: "Connection failed",
   } : {
@@ -25,8 +26,9 @@ function reasonFromError(err) {
     denied: "摄像头未允许",
     timeout: "连接超时",
     credit: "额度不足",
-    balanceEmpty: "额度已用完，请联系店员充值",
-    cabinDisabled: "本试衣舱暂时停用",
+    balanceEmpty: tokenText("balance_empty", false),
+    cabinDisabled: tokenText("cabin_disabled", false),
+    sessionActive: tokenText("session_active", false),
     unavailable: "服务暂时不可用",
     fail: "连接失败",
   };
@@ -44,6 +46,7 @@ function reasonFromError(err) {
   // Server gate (token endpoint): specific, user-facing messages instead of a generic failure.
   if (blob.includes("balance_empty")) return texts.balanceEmpty;
   if (blob.includes("cabin_disabled")) return texts.cabinDisabled;
+  if (blob.includes("session_active")) return texts.sessionActive;
   // No-frame / portrait timeout must be classified before generic "timeout".
   if (blob.includes("camnoframe") || blob.includes("no camera frames") || blob.includes("无画面") || blob.includes("no camera picture")) return texts.noFrame;
   // Busy / in-use before permission: "no camera stream" used to be misread as 摄像头未允许 (P2-B).
@@ -59,23 +62,8 @@ function reasonFromError(err) {
 }
 window.__jtTryonReasonFrom = reasonFromError;
 installHeartbeat(window);
-window.__jtFreshDecartToken = async () => {
-  const response = await fetch("https://live.medhug.ai/api/decart-token", {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!response.ok) {
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* ignore */ }
-    const code = tokenErrorCode(response.status, body);
-    throw new Error(code || "服务暂时不可用");
-  }
-  const parsed = parseTokenResponse(await response.json());
-  if (!parsed.token) throw new Error("服务暂时不可用");
-  // Heartbeat session id / interval from the server (used when try-on actually connects).
-  window.__jtHb.setPending({ sessionId: parsed.sessionId, intervalS: parsed.intervalS });
-  return parsed.token;
-};
+// Token request: {feature:"tryon", metering:"heartbeat"} (shared module); stores the issued usage session for start().
+window.__jtFreshDecartToken = () => fetchHeartbeatToken(window);
 
 // Connection generation: a late realtime.connect() after timeout / End / camera-off must disconnect
 // immediately and must not attach its remote stream, set apiConnected, or start usage.
@@ -183,7 +171,8 @@ code = patch(code, "onRemoteStream-gen",
   'onRemoteStream:t=>{if(!window.__jtConn.isCurrent(__gen))return;$("#video-output").srcObject=t,$("#video-placeholder").classList.add("hidden"),showApiCreditHint(!1)}');
 code = patch(code, "connect-assign-gen",
   "realtimeClient=a,apiConnected=!0,boostEndLater(),await applyGarment(t)",
-  "if(!window.__jtConn.isCurrent(__gen)){try{a.disconnect()}catch(_){}return}realtimeClient=a,apiConnected=!0,boostEndLater(),await applyGarment(t)");
+  // Metering starts here: the moment connect() resolved and this attempt is still current, BEFORE applyGarment (seq 0, 0 s).
+  "if(!window.__jtConn.isCurrent(__gen)){try{a.disconnect()}catch(_){}return}realtimeClient=a,apiConnected=!0,window.__jtHb?.start(),boostEndLater(),await applyGarment(t)");
 code = patch(code, "start-local-camera-req",
   'async function startLocalCamera(){if(localStream){const t=localStream.getVideoTracks?.()||[];if(localStream.active&&t.some(t=>"live"===t.readyState))return showLocalPreview(),localStream;try{localStream.getTracks().forEach(t=>t.stop())}catch(t){}localStream=null}try{return localStream=await navigator.mediaDevices.getUserMedia({audio:!1,video:{facingMode:"user",width:{ideal:720},height:{ideal:1280},frameRate:{ideal:30}}}),showLocalPreview(),setStatusKey("status_camera"),localStream}catch(t){return console.warn("[JT] camera",t),localStream=null,null}}',
   'async function startLocalCamera(){const __req=(window.__jtCamStart=(window.__jtCamStart||0)+1);if(localStream){const t=localStream.getVideoTracks?.()||[];if(localStream.active&&t.some(t=>"live"===t.readyState))return showLocalPreview(),localStream;try{localStream.getTracks().forEach(t=>t.stop())}catch(t){}localStream=null}try{const __s=await navigator.mediaDevices.getUserMedia({audio:!1,video:{facingMode:"user",width:{ideal:720},height:{ideal:1280},frameRate:{ideal:30}}});if(__req!==window.__jtCamStart){if(__s&&__s!==localStream){try{__s.getTracks().forEach(t=>t.stop())}catch(_){}}return localStream}return localStream=__s,showLocalPreview(),setStatusKey("status_camera"),localStream}catch(t){return console.warn("[JT] camera",t),__req!==window.__jtCamStart?localStream:(localStream=null,null)}}');
@@ -195,11 +184,11 @@ code = patch(code, "timeout-error-text",
   'n=setTimeout(()=>e(new Error("API timeout or network")),window.__jtConnectTimeoutMs||3e4)');
 code = patch(code, "connect-catch-invalidate",
   '}catch(t){if(console.warn("[JT] API connect failed",t)',
-  '}catch(t){if(!window.__jtConn.isCurrent(__gen))return;window.__jtConn.invalidate();if(console.warn("[JT] API connect failed",t)');
+  '}catch(t){if(!window.__jtConn.isCurrent(__gen))return;window.__jtConn.invalidate();window.__jtHb?.stop();if(console.warn("[JT] API connect failed",t)');
 code = patch(code, "race-succeed",
   'clearTimeout(n),showApiCreditHint(!1),setStatusKey("status_live",!0)',
   'clearTimeout(n);if(!window.__jtConn.succeed(__gen))return;showApiCreditHint(!1),setStatusKey("status_live",!0)'
-    + ',window.__jtHb?.start()');
+);
 code = patch(code, "confirm-try-guard",
   "async function confirmTryOn(){const t=pendingGarmentId;",
   "async function confirmTryOn(){if(window.__jtConn.connecting)return;const t=pendingGarmentId;");
