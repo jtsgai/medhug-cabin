@@ -2,7 +2,7 @@
 // One offscreen 720x1280 canvas -> one captureStream -> used for BOTH the local preview and Lucy.
 // Display-mode switches never call into this file (CSS only).
 import {
-  CANVAS_W, CANVAS_H, FILL_COLOR, STATUS_LABELS, computeVtonLayout, resolveFps,
+  CANVAS_W, CANVAS_H, FILL_COLOR, STATUS_LABELS, computeVtonLayout, resolveFps, isObsVirtualCameraLabel,
   STATUS_OBS_CONTAIN,
 } from "./vton-in-math.js";
 
@@ -34,6 +34,7 @@ function readInitialPreset() {
 }
 
 let obsPresetEnabled = readInitialPreset();
+let obsConfirmed = false; // active source is a confirmed OBS Virtual Camera (live track label)
 
 function currentFps() {
   return resolveFps(window.__jtVtonFps ?? params.get("fps"));
@@ -71,7 +72,7 @@ function ensure() {
 }
 
 function publish(next) {
-  const key = [next.status, next.reason, next.videoWidth, next.videoHeight, next.obsPresetEnabled, next.fps].join("|");
+  const key = [next.status, next.reason, next.videoWidth, next.videoHeight, next.obsPresetEnabled, next.obsConfirmed, next.fps].join("|");
   layout = next;
   if (key === layoutKey) return;
   layoutKey = key;
@@ -87,7 +88,9 @@ function publish(next) {
     trackResizeMode: cam && cam.resizeMode || "",
     camSettings: cam,
     obsPresetEnabled: next.obsPresetEnabled,
-    fromObsDevice: Boolean(window.__jtFromObs),
+    obsConfirmed: Boolean(next.obsConfirmed),
+    fromObsDevice: Boolean(next.obsConfirmed),
+    trackLabel: cam && cam.label || "",
     fps: next.fps,
     src: next.src,
     dst: next.dst,
@@ -99,7 +102,7 @@ function publish(next) {
 function refreshLayout() {
   const vw = srcVideo ? srcVideo.videoWidth : 0;
   const vh = srcVideo ? srcVideo.videoHeight : 0;
-  publish(computeVtonLayout(vw, vh, { obsPresetEnabled, fps }));
+  publish(computeVtonLayout(vw, vh, { obsPresetEnabled, obsConfirmed, fps }));
   return layout;
 }
 
@@ -160,8 +163,11 @@ function streamIsLive(s) {
   return Boolean(s && s.getVideoTracks().some((t) => t.readyState === "live"));
 }
 
-async function fromStream(stream) {
+// opts.obsConfirmed (JS-only test/ops hook, never a URL param) overrides the track-label check.
+async function fromStream(stream, opts = {}) {
   const g = ++inputGen;
+  const track = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+  obsConfirmed = opts.obsConfirmed !== undefined ? Boolean(opts.obsConfirmed) : isObsVirtualCameraLabel(track && track.label);
   if (!stream) {
     stopLoop();
     if (srcVideo) srcVideo.srcObject = null;
@@ -169,7 +175,7 @@ async function fromStream(stream) {
     window.__jtVtonIn = null;
     window.__jtCamSettings = null;
     clearCanvas();
-    publish(computeVtonLayout(0, 0, { obsPresetEnabled, fps: currentFps() }));
+    publish(computeVtonLayout(0, 0, { obsPresetEnabled, obsConfirmed, fps: currentFps() }));
     return null;
   }
   ensure();
@@ -193,7 +199,7 @@ function setObsPreset(on) {
   obsPresetEnabled = Boolean(on);
   try { localStorage.setItem(PRESET_KEY, obsPresetEnabled ? "1" : "0"); } catch (_) { /* ignore */ }
   if (canvas) { refreshLayout(); drawFrame(); } else {
-    publish(computeVtonLayout(0, 0, { obsPresetEnabled, fps: currentFps() }));
+    publish(computeVtonLayout(0, 0, { obsPresetEnabled, obsConfirmed, fps: currentFps() }));
   }
   return obsPresetEnabled;
 }
@@ -230,4 +236,4 @@ window.__jtVton = {
   isDrawing: () => rafId !== 0,
 };
 
-publish(computeVtonLayout(0, 0, { obsPresetEnabled, fps: currentFps() }));
+publish(computeVtonLayout(0, 0, { obsPresetEnabled, obsConfirmed, fps: currentFps() }));

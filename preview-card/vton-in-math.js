@@ -18,7 +18,14 @@ export const STATUS_GENERIC_COVER = "generic-cover";
 export const REASON_PRESET_HIT = "preset-hit"; // preset on + measured 1920x1080
 export const REASON_PRESET_MISS = "preset-miss"; // preset on + any other measured size
 export const REASON_PRESET_OFF = "preset-off"; // preset toggled off
+export const REASON_NOT_OBS = "not-obs"; // preset on, but the active source is not a confirmed OBS Virtual Camera
 export const REASON_NO_VIDEO = "no-video"; // no measured size yet
+
+// A source counts as OBS only when the live track label is OBS Virtual Camera itself. Other virtual cameras
+// (Logi Virtual Cam, ManyCam, ...) and normal webcams delivering 1920x1080 must get the generic crop.
+export function isObsVirtualCameraLabel(label) {
+  return /\bobs\b[\s\S]*virtual[\s_-]*cam/i.test(String(label || ""));
+}
 
 export function resolveFps(value, fallback = DEFAULT_FPS) {
   const n = Number(value);
@@ -43,13 +50,15 @@ export function genericCoverCrop(vw, vh) {
 /**
  * @param {number} videoWidth  measured videoWidth of the hidden source <video> (NOT a CSS size)
  * @param {number} videoHeight measured videoHeight
- * @param {{obsPresetEnabled?: boolean, fps?: number}} [opts]
+ * @param {{obsPresetEnabled?: boolean, obsConfirmed?: boolean, fps?: number}} [opts]
+ *   obsConfirmed: the active video source is a confirmed OBS Virtual Camera (track label). Default false = generic.
  * @returns {{status:string, reason:string, fps:number, src:object|null, dst:object|null,
  *            canvas:{w:number,h:number}, fill:string, backdrop:boolean, videoWidth:number,
  *            videoHeight:number, obsPresetEnabled:boolean}}
  */
 export function computeVtonLayout(videoWidth, videoHeight, opts = {}) {
   const obsPresetEnabled = opts.obsPresetEnabled === undefined ? true : Boolean(opts.obsPresetEnabled);
+  const obsConfirmed = Boolean(opts.obsConfirmed);
   const fps = resolveFps(opts.fps);
   const vw = Number(videoWidth);
   const vh = Number(videoHeight);
@@ -60,6 +69,7 @@ export function computeVtonLayout(videoWidth, videoHeight, opts = {}) {
     videoWidth: vw || 0,
     videoHeight: vh || 0,
     obsPresetEnabled,
+    obsConfirmed,
   };
 
   if (!(vw > 0) || !(vh > 0)) {
@@ -78,6 +88,8 @@ export function computeVtonLayout(videoWidth, videoHeight, opts = {}) {
   });
 
   if (!obsPresetEnabled) return generic(REASON_PRESET_OFF);
+  // The fixed ROI is only for a confirmed OBS source; a normal 1080p webcam gets the generic crop.
+  if (!obsConfirmed) return generic(REASON_NOT_OBS);
   // The ROI is a fixed calibration for the 1920x1080 OBS canvas. Never apply it to any other size.
   if (vw !== OBS_SRC_W || vh !== OBS_SRC_H) return generic(REASON_PRESET_MISS);
 
@@ -96,6 +108,7 @@ export function computeVtonLayout(videoWidth, videoHeight, opts = {}) {
 export const STATUS_LABELS = Object.freeze({
   [REASON_PRESET_HIT]: "预设已命中",
   [REASON_PRESET_MISS]: "预设未命中",
+  [REASON_NOT_OBS]: "非 OBS 来源 · 通用裁切",
   [REASON_PRESET_OFF]: "预设已关闭",
   [REASON_NO_VIDEO]: "等待画面",
 });

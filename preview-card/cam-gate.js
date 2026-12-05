@@ -146,7 +146,7 @@
       const devices = await navigator.mediaDevices.enumerateDevices();
       const cams = devices.filter((d) => d.kind === "videoinput");
       if (!cams.length) return { id: undefined, obs: false };
-      const obs = cams.find((d) => /obs|virtual\s*cam/i.test(d.label || ""));
+      const obs = cams.find((d) => /\bobs\b[\s\S]*virtual[\s_-]*cam/i.test(d.label || "")); // OBS Virtual Camera only
       if (obs) return { id: obs.deviceId, obs: true };
       const scored = cams.map((d) => {
         const n = (d.label || "").toLowerCase();
@@ -171,6 +171,7 @@
       frameRate: s.frameRate,
       aspectRatio: s.aspectRatio,
       deviceId: s.deviceId || "",
+      label: (track && track.label) || "", // live track label (what the layout trusts, not the picked deviceId)
     };
     return window.__jtCamSettings;
   }

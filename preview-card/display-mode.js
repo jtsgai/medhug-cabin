@@ -51,7 +51,7 @@
     const sub = document.getElementById("obs-preset-detail");
     if (sub) {
       const src = d.videoWidth && d.videoHeight ? `源 ${d.videoWidth}×${d.videoHeight}` : "源 —";
-      const dev = d.fromObsDevice ? "OBS 设备" : "非 OBS 设备";
+      const dev = d.obsConfirmed ? "OBS 已确认" : "非 OBS 来源";
       const bits = [trackLabel || null, src, dev, `${d.fps || 20}fps`].filter(Boolean);
       sub.textContent = bits.join(" · ");
     }
