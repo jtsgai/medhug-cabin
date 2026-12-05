@@ -37,6 +37,10 @@ const code = (await fetch(APP_SRC).then((r) => {
     "n.realtime.connect(localStream,{",
     "n.realtime.connect((window.__jtVtonIn||localStream),{"
   )
+  .replace(
+    'showApiCreditHint(!1),setStatusKey("status_live",!0)',
+    'showApiCreditHint(!1),setStatusKey("status_live",!0),window.UsageClient?.start("tryon")'
+  )
   .replaceAll('from"./config.js"', `from"${origin}config.js"`)
   .replaceAll('from"./i18n.js"', `from"${origin}i18n.js"`)
   .replace(
