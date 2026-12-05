@@ -1,8 +1,14 @@
+// Root TRY ON loader: fetches the SAME pinned core (jsDelivr @424f015, NOT changed) and patches it in memory.
+// Metering: shared /usage-heartbeat.js (contract v2, POST https://live.medhug.ai/api/usage). See METERING.md.
+import { installBrowser as installHeartbeat, fetchHeartbeatToken, tokenText } from "./usage-heartbeat.js";
 const origin = location.origin + location.pathname.replace(/[^/]+$/, "");
 const APP_SRC = "https://cdn.jsdelivr.net/gh/jtsgai/medhug-cabin@424f015159b7b2cca6cacb471eaf6aae439bc1ab/app.js";
+const isEn = () => { try { return (localStorage.getItem("jt_lang") || "zh") === "en"; } catch (_) { return false; } };
 
 function reasonFromError(err) {
   const raw = String(err && err.message || err || "").toLowerCase();
+  // Server gates on the token request (clear zh/en messages).
+  for (const code of ["balance_empty", "cabin_disabled", "session_active"]) if (raw.includes(code)) return tokenText(code, isEn());
   if (raw.includes("notallowed") || raw.includes("permission") || raw.includes("no camera")) return "摄像头未允许";
   if (raw.includes("402") || raw.includes("credit") || raw.includes("insufficient") || raw.includes("额度")) return "额度不足";
   if (raw.includes("timeout") || raw.includes("network") || raw.includes("failed to fetch")) return "连接超时";
@@ -10,50 +16,54 @@ function reasonFromError(err) {
   return "连接失败";
 }
 window.__jtTryonReasonFrom = reasonFromError;
-window.__jtFreshDecartToken = async () => {
-  const response = await fetch("https://live.medhug.ai/api/decart-token", {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!response.ok) throw new Error(response.status === 402 ? "额度不足" : "服务暂时不可用");
-  const data = await response.json();
-  if (!data.token) throw new Error("服务暂时不可用");
-  return data.token;
-};
+installHeartbeat(window);
+// Token request: {feature:"tryon", metering:"heartbeat"}; stores the issued usage session for the heartbeat start.
+window.__jtFreshDecartToken = () => fetchHeartbeatToken(window);
 
-const code = (await fetch(APP_SRC).then((r) => {
+// Verifiable patches: every patch is counted. A miss is console.error'd and listed in window.__jtTryonPatchReport.
+// Function replacers on purpose (String.replace would interpret "$" in a replacement string).
+// critical = metering/billing patches: a miss aborts loading (never run an unbilled try-on silently).
+const report = [];
+window.__jtTryonPatchReport = report;
+function patch(code, name, from, to, { expectedCount = 1, critical = false } = {}) {
+  const count = code.split(from).length - 1;
+  const ok = count === expectedCount;
+  report.push({ name, count, expected: expectedCount, ok, critical });
+  if (!ok) {
+    console.error(`[TRYON] patch "${name}" did not match the pinned core (count=${count}, expected ${expectedCount})`);
+    if (critical) throw new Error(`TRYON critical patch "${name}" missed (count=${count})`);
+    if (count === 0) return code;
+  }
+  return code.split(from).join(to);
+}
+
+const raw = await fetch(APP_SRC).then((r) => {
   if (!r.ok) throw new Error("cannot load app core");
   return r.text();
-}))
-  .replace(
-    'import{DECART_API_KEY}from"./config.js";',
-    'const DECART_API_KEY="fresh";'
-  )
-  .replace(
-    'const e=models.realtime("lucy-vton-latest"),n=createDecartClient({apiKey:DECART_API_KEY})',
-    'const e=models.realtime("lucy-vton-latest"),__jtTok=await window.__jtFreshDecartToken(),n=createDecartClient({apiKey:__jtTok})'
-  )
-  .replace(
-    "n.realtime.connect(localStream,{",
-    "n.realtime.connect((window.__jtVtonIn||localStream),{"
-  )
-  .replaceAll('from"./config.js"', `from"${origin}config.js"`)
-  .replaceAll('from"./i18n.js"', `from"${origin}i18n.js"`)
-  .replace(
-    "function disconnectApi(){",
-    'function disconnectApi(){window.UsageClient?.stop("tryon");'
-  )
-  .replace(
-    'if(!DECART_API_KEY||"YOUR_API_KEY_HERE"===DECART_API_KEY)return showApiCreditHint(!0),void setStatusKey("status_camera");setStatusKey("status_connecting");try{',
-    'setStatusKey("status_connecting");try{'
-  )
-  .replace(
-    "function endSession(){",
-    'function endSession(){window.UsageClient?.stop("tryon");'
-  )
-  .replace(
-    'toast(String(t&&t.message||t||"API连接失败").slice(0,80))',
-    'window.__jtTryonReason?.(window.__jtTryonReasonFrom?.(t)||"连接失败")'
-  );
+});
+
+let code = raw;
+code = patch(code, "config-import", 'import{DECART_API_KEY}from"./config.js";', 'const DECART_API_KEY="fresh";');
+code = patch(code, "token-inject",
+  'const e=models.realtime("lucy-vton-latest"),n=createDecartClient({apiKey:DECART_API_KEY})',
+  'const e=models.realtime("lucy-vton-latest"),__jtTok=await window.__jtFreshDecartToken(),n=createDecartClient({apiKey:__jtTok})', { critical: true });
+code = patch(code, "connect-input", "n.realtime.connect(localStream,{", "n.realtime.connect((window.__jtVtonIn||localStream),{");
+code = patch(code, "import-config", 'from"./config.js"', `from"${origin}config.js"`, { expectedCount: 0 });
+code = patch(code, "import-i18n", 'from"./i18n.js"', `from"${origin}i18n.js"`);
+// Metering start: right after realtime.connect() resolved, before applyGarment (seq 0, 0 s). The token (and its usage
+// session) was fetched in token-inject above.
+code = patch(code, "metering-start",
+  "realtimeClient=a,apiConnected=!0,boostEndLater(),await applyGarment(t)",
+  "realtimeClient=a,apiConnected=!0,window.__jtHb?.start(),boostEndLater(),await applyGarment(t)", { critical: true });
+// Metering end (final beat): session end, disconnect, camera off, failed connect after start.
+code = patch(code, "metering-disconnect", "function disconnectApi(){", "function disconnectApi(){window.__jtHb?.stop();", { critical: true });
+code = patch(code, "metering-end-session", "function endSession(){", "window.__jtEndTryon=()=>endSession();function endSession(){window.__jtHb?.stop();", { critical: true });
+code = patch(code, "metering-camera-off", "async function toggleCamera(){if(cameraEnabled){cameraEnabled=!1,", "async function toggleCamera(){if(cameraEnabled){window.__jtHb?.stop(),cameraEnabled=!1,", { critical: true });
+code = patch(code, "metering-connect-failed", '}catch(t){if(console.warn("[JT] API connect failed",t)', '}catch(t){if(window.__jtHb?.stop(),console.warn("[JT] API connect failed",t)', { critical: true });
+code = patch(code, "toast-reason",
+  'toast(String(t&&t.message||t||"API连接失败").slice(0,80))',
+  'window.__jtTryonReason?.(window.__jtTryonReasonFrom?.(t)||"连接失败")');
+// (The former "skip-empty-key" patch never matched - the check is the tail of a comma expression in the pinned
+// core - and is harmless because DECART_API_KEY is "fresh"; it was removed instead of kept as dead code.)
 
 await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
