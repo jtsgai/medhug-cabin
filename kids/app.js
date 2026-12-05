@@ -1,5 +1,6 @@
 import { createDecartClient, models } from "https://esm.sh/@decartai/sdk";
 import { STR } from "./i18n.js";
+import { createFeatureMetering } from "../usage-heartbeat.js"; // shared heartbeat metering (contract v3) + legacy fallback
 
 const $ = (s) => document.querySelector(s);
 
@@ -10,6 +11,14 @@ let realtimeClient = null;
 let sessionActive = false;
 let switching = false;
 let decartToken = "";
+// Metering: heartbeat session when the token response carries usage_session_id, else today's legacy UsageClient.
+const metering = createFeatureMetering(window, {
+  feature: "kids",
+  onStop: (_reason, message) => { // server said stop (continue:false / 402 / non-retryable 4xx)
+    stopPresenceWatch();
+    stopTransform(false).then(() => { toast(message); setStatus(message); });
+  },
+});
 
 let presenceTimer = null;
 let absenceSince = null;
@@ -39,14 +48,12 @@ function getChar(id) {
   return characters.find((c) => c.id === id);
 }
 async function getDecartToken() {
-  const response = await fetch("https://live.medhug.ai/api/decart-token", {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!response.ok) throw new Error(response.status === 402 ? "no-credit" : "no-token");
-  const data = await response.json();
-  if (!data.token) throw new Error("no-token");
-  decartToken = data.token;
+  try { decartToken = await metering.token(); }
+  catch (e) {
+    const code = errText(e);
+    const msg = metering.tokenMessage(code);
+    throw new Error(msg ? "msg:" + msg : code === "balance_empty" ? "no-credit" : "no-token");
+  }
   return decartToken;
 }
 function applyI18n() {
@@ -224,7 +231,8 @@ async function startTransform() {
   if (sessionActive) return;
   try { await getDecartToken(); }
   catch (e) {
-    const msg = errText(e) === "no-credit" ? t("noCredit") : t("unavailable");
+    const m = errText(e);
+    const msg = m.startsWith("msg:") ? m.slice(4) : m === "no-credit" ? t("noCredit") : t("unavailable");
     toast(msg);
     setStatus(msg);
     return;
@@ -239,7 +247,7 @@ async function startTransform() {
     updateLogoState();
     return;
   }
-  window.UsageClient?.start("kids");
+  metering.beforeConnect(); // legacy fallback only: exactly today's start (before connect)
   let timeoutId;
   try {
     const model = models.realtime("lucy-latest");
@@ -259,6 +267,7 @@ async function startTransform() {
     const timeoutPromise = new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("Timeout")), 30000); });
     realtimeClient = await Promise.race([connectPromise, timeoutPromise]);
     clearTimeout(timeoutId);
+    metering.afterConnect(); // session mode: seq 0 right after connect resolves
     setStatus(t("transforming"));
     const file = await urlToFile("./assets/" + ch.ref, ch.ref);
     await realtimeClient.set({ prompt: ch.prompt, image: file, enhance: true });
@@ -280,7 +289,7 @@ async function requestStop() {
   await stopTransform(true);
 }
 async function stopTransform(showToast = true) {
-  window.UsageClient?.stop("kids");
+  void metering.stop(); // final beat (session) or legacy one-shot report
   stopPresenceWatch();
   try { window.speechSynthesis?.cancel(); } catch (_) {}
   if (realtimeClient) {
@@ -313,6 +322,6 @@ async function init() {
     btnLang.onclick = () => { window.location.href = "../index.html"; };
   }
   try { await startCamera(); } catch (e) { console.warn("camera", e); }
-  window.addEventListener("beforeunload", () => { try { realtimeClient?.disconnect(); } catch (_) {} });
+  window.addEventListener("beforeunload", () => { void metering.stop({ viaBeacon: true }); try { realtimeClient?.disconnect(); } catch (_) {} });
 }
 init().catch((e) => { console.error(e); toast(errText(e)); });

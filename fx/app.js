@@ -1,4 +1,5 @@
 import { createDecartClient, models } from "https://esm.sh/@decartai/sdk";
+import { createFeatureMetering } from "../usage-heartbeat.js"; // shared heartbeat metering (contract v3) + legacy fallback
 
 const $ = (s) => document.querySelector(s);
 let effects = [];
@@ -11,6 +12,13 @@ let presenceTimer = null;
 let absenceSince = null;
 let decartToken = "";
 const ABSENCE_MS = 5000;
+// Metering: heartbeat session when the token response carries usage_session_id, else today's legacy UsageClient.
+const metering = createFeatureMetering(window, {
+  feature: "fx",
+  onStop: (_reason, message) => { // server said stop (continue:false / 402 / non-retryable 4xx)
+    resetFx(false).then(() => toast(message));
+  },
+});
 
 function toast(msg) {
   const el = $("#toast");
@@ -38,14 +46,8 @@ function attachLocal() {
   return v.play().catch(() => {});
 }
 async function getDecartToken() {
-  const response = await fetch("https://live.medhug.ai/api/decart-token", {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!response.ok) throw new Error("Not available right now");
-  const data = await response.json();
-  if (!data.token) throw new Error("Not available right now");
-  decartToken = data.token;
+  try { decartToken = await metering.token(); }
+  catch (e) { throw new Error(metering.tokenMessage(e.message) || "Not available right now"); }
   return decartToken;
 }
 async function startCamera() {
@@ -67,6 +69,7 @@ async function startCamera() {
 async function ensureSession() {
   if (sessionActive && realtimeClient) return;
   await getDecartToken();
+  metering.beforeConnect(); // legacy fallback only: UsageClient.start("fx") (as before, once per run)
   await startCamera();
   setStatus("Connecting…");
   const model = models.realtime("lucy-latest");
@@ -81,6 +84,7 @@ async function ensureSession() {
       v.play().catch(() => {});
     },
   });
+  metering.afterConnect(); // session mode: seq 0 right after connect resolves
   sessionActive = true;
   setOffVisible(true);
   startPresence();
@@ -90,7 +94,6 @@ async function applyEffect(id) {
   if (!fx || switching) return;
   switching = true;
   try {
-    window.UsageClient?.start("fx");
     await ensureSession();
     currentId = id;
     markActive(id);
@@ -105,7 +108,7 @@ async function applyEffect(id) {
   }
 }
 async function resetFx(show = true) {
-  window.UsageClient?.stop("fx");
+  void metering.stop(); // final beat (session) or legacy one-shot report
   stopPresence();
   currentId = null;
   markActive(null);
@@ -176,6 +179,6 @@ async function init() {
   $("#btn-reset").onclick = () => resetFx(true);
   $("#btn-reset").textContent = "OFF";
   try { await startCamera(); } catch (e) { toast("Cannot open camera"); }
-  window.addEventListener("beforeunload", () => { try { realtimeClient?.disconnect(); } catch (_) {} });
+  window.addEventListener("beforeunload", () => { void metering.stop({ viaBeacon: true }); try { realtimeClient?.disconnect(); } catch (_) {} });
 }
 init();
