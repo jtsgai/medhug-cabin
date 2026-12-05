@@ -65,6 +65,9 @@ export function createHeartbeat(o) {
     const j = res.json || {};
     if (res.status === 402) return "balance_empty";
     if (res.status === 409 && STOP_409.includes(j.error)) return j.error;
+    // Any other client error (409 sequence_gap, 400, 401, 403, 404...) will not heal by resending the
+    // same body: stop instead of looping. Only 408/429 (and 5xx / network) are retried.
+    if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) return (typeof j.error === "string" && j.error) || "session_ended";
     if (res.ok && j.continue === false) return j.reason || "balance_empty";
     return null;
   }
@@ -123,7 +126,10 @@ export function createHeartbeat(o) {
   return {
     start({ sessionId: sid, intervalS: iv } = {}) {
       if (active) return sessionId;
-      sessionId = sid || newSessionId();
+      // Only meter sessions issued by /api/decart-token (heartbeat mode). An older server without
+      // usage_session_id would treat session beats as legacy one-minute rows and over-bill, so do nothing.
+      if (!sid) { try { console.warn("[JT] no usage_session_id from token endpoint; heartbeat metering not started"); } catch (_) { /* ignore */ } return null; }
+      sessionId = sid;
       intervalS = resolveIntervalS(iv);
       seq = 0; accrued = 0; unacked = null; dead = false; ending = false; last = now(); active = true;
       timer = setTimer(tick, intervalS * 1000);
@@ -202,7 +208,7 @@ export const STOP_TEXTS = {
 };
 export function stopText(reason, en) {
   const t = STOP_TEXTS[en ? "en" : "zh"];
-  return t[reason] || (STOP_409.includes(reason) ? t.session_ended : t.balance_empty);
+  return t[reason] || t.session_ended;
 }
 
 // ---- browser wiring ----

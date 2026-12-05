@@ -117,7 +117,19 @@ const summary = (sent) => sent.map((b) => `${b.seq}:${b.seconds}:${b.final}`).jo
   const t = mk(); t.hb.start({ sessionId: "s-5b", intervalS: 15 }); await t.hb.settled();
   t.responses.push({ ok: false, status: 409, json: { error: "sequence_gap" } });
   t.clock.t += 15000; await t.hb.tick();
-  ok(t.stops.length === 0 && t.hb.isActive(), "409 sequence_gap (not a listed stop code) keeps retrying");
+  ok(t.stops.join() === "sequence_gap" && !t.hb.isActive(), "409 sequence_gap stops (resending cannot heal a gap)", JSON.stringify(t.stops));
+  for (const [st, err, want] of [[400, "invalid usage", "invalid usage"], [401, "unauthorized", "unauthorized"], [404, undefined, "session_ended"]]) {
+    const x = mk(); x.hb.start({ sessionId: `s-5x${st}`, intervalS: 15 }); await x.hb.settled();
+    x.responses.push({ ok: false, status: st, json: err ? { error: err } : null });
+    x.clock.t += 15000; await x.hb.tick();
+    ok(x.stops.join() === want && !x.hb.isActive(), `HTTP ${st} stops instead of retrying forever`, JSON.stringify(x.stops));
+  }
+  const r429 = mk(); r429.hb.start({ sessionId: "s-5r", intervalS: 15 }); await r429.hb.settled();
+  r429.responses.push({ ok: false, status: 429, json: { error: "too_many_attempts" } });
+  r429.clock.t += 15000; await r429.hb.tick(); const seqA = r429.sent.at(-1).seq;
+  r429.clock.t += 15000; await r429.hb.tick();
+  const last3 = r429.sent.slice(-3).map((b) => b.seq);
+  ok(r429.stops.length === 0 && r429.hb.isActive() && last3[0] === seqA && last3[1] === seqA && last3[2] === seqA + 1, "HTTP 429 is retried with the same seq, then new time follows", JSON.stringify(last3));
   const s0 = mk(); s0.responses.push({ ok: true, status: 200, json: { continue: false, reason: "cabin_disabled" } });
   s0.hb.start({ sessionId: "s-5c", intervalS: 15 }); await s0.hb.settled();
   ok(s0.stops.join() === "cabin_disabled" && s0.sent.length === 1, "continue:false on seq 0 also stops (cabin disabled right after connect)");
@@ -145,8 +157,8 @@ const summary = (sent) => sent.map((b) => `${b.seq}:${b.seconds}:${b.final}`).jo
   const l = mk(); l.hb.start({ sessionId: "s-8", intervalS: 15 }); await l.hb.settled();
   for (let i = 0; i < 200; i++) { l.clock.t += 15000; await l.hb.tick(); }
   ok(l.sent.reduce((a, b) => a + b.seconds, 0) === 3000 && l.sent.every((b) => b.seconds <= 60), "50 min session: total 3000 s, every beat <= 60");
-  const n = mk(); const id = n.hb.start({});
-  ok(typeof id === "string" && id.length >= 16, "no server session id -> random client id");
+  const n = mk(); const id = n.hb.start({}); await n.hb.settled();
+  ok(id === null && !n.hb.isActive() && n.sent.length === 0, "no server-issued session id (old server) -> no session beats at all (avoids legacy one-minute rows)");
 }
 {
   const pr = parseTokenResponse({ token: "test-token", usage_session_id: "abc", heartbeat_interval_s: 10 });
@@ -270,7 +282,8 @@ async function rootPage({ lang = "zh", mutateCore = null, waitCards = true } = {
 }
 async function setLang(page, lang) { await page.evaluate((l) => localStorage.setItem("jt_lang", l), lang); } // core applies layout.json default_lang on load
 async function tryOn(page) {
-  await (await page.$$("#explore-list .explore-card:not(.placeholder)"))[0].click();
+  // Locator re-resolves if the list re-renders (an element handle can go stale -> flaky "not attached").
+  await page.locator("#explore-list .explore-card:not(.placeholder)").first().click();
   await page.click("#btn-modal-try");
 }
 const reasonText = async (page) => {
