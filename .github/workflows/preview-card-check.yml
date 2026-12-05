@@ -1,0 +1,51 @@
+# CI for the isolated /preview-card/ route only.
+# Read-only: no secrets, no deploy, no Pages publish. Runs the same checks as
+# `node preview-card/check-preview-card.mjs` locally (unit + static + headless Chrome).
+name: preview-card check
+
+on:
+  push:
+    branches: ["feat/preview-card-ui"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml"]
+  pull_request:
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-card-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the browser test reads the pinned core with `git show <sha>:app.js`
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Unit + static checks
+        run: node preview-card/check-preview-card.mjs --no-browser
+      - name: Install Playwright (uses the runner's system Google Chrome; no browser download)
+        run: npm install --global playwright@1.58.2
+      - name: Headless Chrome checks
+        env:
+          PLAYWRIGHT_CHROME: /usr/bin/google-chrome
+          PREVIEW_CARD_SHOTS: ${{ runner.temp }}/preview-card-shots
+        run: |
+          export PLAYWRIGHT_MODULE="$(npm root -g)/playwright"
+          node preview-card/check-preview-card.mjs
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-card-shots
+          path: ${{ runner.temp }}/preview-card-shots
+          if-no-files-found: ignore
+          retention-days: 7
