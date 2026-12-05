@@ -16,6 +16,13 @@ Policy values and billing rules live on the server (suggested defaults, pending 
 - Server `continue:false` / 402 / 409 (`sequence_conflict`, `session_closed`, `unknown_session`, `session_expired`) end the try-on with a message.
 - STAGE / TALK and `usage-client.js` are unchanged.
 
+## Camera toggle / device switch (root TRY ON)
+- `cam-switch.js` handles `#btn-cam-toggle` in a capture listener that stops propagation, so the core's own `toggleCamera` onclick never ran for real clicks (before: camera off only stopped the tracks; Lucy + heartbeat kept running). Now OFF calls `window.__jtEndLucy()` (defined by the `disconnectApi` patch): Lucy `disconnect()` + one `final:true` beat, the same as the core's toggle-off body. Idempotent: repeated OFF / End / `stop()` never send a second final.
+- Camera ON again starts nothing: no token, no beats. A new try-on goes through the normal flow (new token -> new `usage_session_id` -> seq 0); the old id is never resumed.
+- `window.__jtConnEpoch` / `__jtCancelTryon`: every end bumps the epoch and drops the unused pending session. A connect that resolves after a camera-off (or after the 30 s race timeout) is disconnected and never metered.
+- Device switch: `#btn-cam-switch` is not in `index.html` or the core (unreachable); if it ever exists, clicking it ends the live session first (one final).
+- Production server without `usage_session_id`: the toggle works as before, no beats.
+
 ## KIDS and FX (contract v3 section 3)
 `kids/app.js` and `fx/app.js` use the same shared `usage-heartbeat.js` (`createFeatureMetering`, feature `"kids"` / `"fx"`, each with its own server-issued session id, finalized independently).
 - Token: `POST /api/decart-token {feature:"kids"|"fx", metering:"heartbeat"}`; 402 `balance_empty` / 403 `cabin_disabled` / 409 `session_active` / 409 `metering_required` show a clear message (English by default on these pages, Chinese if `jt_lang=zh`).

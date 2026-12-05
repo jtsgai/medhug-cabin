@@ -196,7 +196,7 @@ section("static checks (root files)");
   ok(diff === "", "stage/, talk/ and usage-client.js are unchanged vs origin/main", diff);
   const all = git("diff", "--name-only", "origin/main").split("\n").filter(Boolean);
   const root = all.filter((n) => !n.startsWith("preview-card/") && !n.startsWith(".github/"));
-  ok(root.every((n) => ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
+  ok(root.every((n) => ["app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
 }
 if (NO_BROWSER) finish();
 
@@ -222,7 +222,7 @@ export function createDecartClient(opts) {
   window.__stub.apiKey = opts && opts.apiKey;
   return { realtime: { connect: async (stream, o) => {
     window.__events.push("connect-start");
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, window.__connDelay || 50));
     window.__events.push("connected");
     const client = {
       set: async (a) => { window.__events.push("applyGarment"); await new Promise((r) => setTimeout(r, 400)); },
@@ -406,6 +406,82 @@ try {
     ok(errs.some((e) => /critical patch "metering-end-session" missed/.test(e)) && await cp.evaluate(() => window.__jtTryonPatchReport.some((r) => r.name === "metering-end-session" && !r.ok)), "root: a missed metering patch fails loudly instead of running an unbilled try-on", errs.join(" | "));
   }
   await crit.close();
+
+  // ---- camera toggle (#btn-cam-toggle, cam-switch.js -> core toggleCamera) and the hidden device switch
+  const clickEl = (page, id) => page.evaluate((i) => document.getElementById(i).click(), id);
+  const live = async (t) => { await tryOn(t.page); await t.page.waitForFunction(() => window.__events.includes("applyGarment"), null, { timeout: 20000 }); await sleep(200); };
+  const finals = (t) => t.hits.filter((h) => h.final);
+  {
+    const t = await rootPage();
+    await live(t);
+    ok(t.hits.length === 1 && t.hits[0].seq === 0 && await t.page.evaluate(() => window.__stub.disconnected === 0 && window.__jtHb.state().active), "toggle: session is live before camera OFF (seq 0 sent, not disconnected)");
+    await t.page.evaluate(() => { window.__jtSkew += 9000; });
+    await clickEl(t.page, "btn-cam-toggle");
+    await sleep(600);
+    ok(await t.page.evaluate(() => window.__stub.disconnected === 1), "toggle OFF: Lucy realtime is disconnected (exactly once)");
+    ok(finals(t).length === 1 && finals(t)[0].seq === 1 && finals(t)[0].seconds >= 9 && finals(t)[0].session_id === "test-session" && await t.page.evaluate(() => !window.__jtHb.state().active), "toggle OFF: exactly ONE final:true beat (seq 1, remaining seconds), heartbeat inactive", JSON.stringify(t.hits));
+    const n = t.hits.length;
+    await t.page.evaluate(() => { window.__jtSkew += 60000; return window.__jtHb.tick(); });
+    await sleep(200);
+    ok(t.hits.length === n, "toggle OFF: no further beats");
+    // camera ON again: no billing, no token, no beats until a new session is started through the normal flow
+    await clickEl(t.page, "btn-cam-toggle");
+    await sleep(800);
+    await t.page.evaluate(() => { window.__jtSkew += 60000; return window.__jtHb.tick(); });
+    await sleep(200);
+    ok(t.hits.length === n && t.tokenReqs.length === 1 && await t.page.evaluate(() => !window.__jtHb.state().active && window.__stub.disconnected === 1), "toggle ON again: no beats, no new token, no session (nothing resumes on the old id)");
+    // double toggle / other end paths after OFF: still one final
+    await clickEl(t.page, "btn-cam-toggle"); await clickEl(t.page, "btn-cam-toggle"); await clickEl(t.page, "btn-cam-toggle"); // off, on, off
+    await t.page.evaluate(() => { document.getElementById("btn-end").click(); document.getElementById("btn-end-close").click(); window.__jtHb.stop(); window.__jtHb.stop(); });
+    await sleep(600);
+    ok(finals(t).length === 1 && t.hits.length === n && await t.page.evaluate(() => window.__stub.disconnected === 1), "double toggle / End / repeated stop after OFF: still exactly one final, one disconnect", JSON.stringify(t.hits.slice(n)));
+    // new session through the normal flow: new token -> new usage_session_id -> seq 0
+    t.mock.token.body = { token: "test-token", usage_session_id: "test-session-2", heartbeat_interval_s: 15 };
+    await clickEl(t.page, "btn-cam-toggle"); // ON
+    await sleep(800);
+    await t.page.evaluate(() => { window.__events.length = 0; });
+    await tryOn(t.page);
+    await t.page.waitForFunction(() => window.__events.includes("applyGarment"), null, { timeout: 20000 });
+    await sleep(300);
+    const fresh = t.hits.slice(n);
+    ok(t.tokenReqs.length === 2 && fresh.length === 1 && fresh[0].session_id === "test-session-2" && fresh[0].seq === 0 && fresh[0].final === false, "new session after camera ON: new token, new usage_session_id, seq 0", JSON.stringify(fresh));
+    await t.page.evaluate(() => { window.__jtSkew += 15000; return window.__jtHb.tick(); });
+    await sleep(300);
+    ok(t.hits.slice(n + 1).every((h) => h.session_id === "test-session-2") && !t.hits.slice(n).some((h) => h.session_id === "test-session"), "new session: beats only on the new id, never the old one");
+    // hidden #btn-cam-switch (device switch) while live: ends the session (one final), never two sessions
+    // #btn-cam-switch does not exist in index.html or the core today (device switch unreachable); inject one to prove the guard
+    await t.page.evaluate(() => { const b = document.createElement("button"); b.id = "btn-cam-switch"; document.body.appendChild(b); });
+    await sleep(900);
+    await clickEl(t.page, "btn-cam-switch");
+    await sleep(600);
+    const f2 = finals(t);
+    ok(f2.length === 2 && f2[1].session_id === "test-session-2" && await t.page.evaluate(() => window.__stub.disconnected === 2 && !window.__jtHb.state().active), "device switch while live: Lucy disconnected + one final on the current session");
+    allErrors.push(...t.errors);
+    await t.ctx.close();
+  }
+  { // camera OFF while the connection is still being established: late connect is dropped and never metered
+    const t = await rootPage();
+    await t.page.evaluate(() => { window.__connDelay = 1500; });
+    await tryOn(t.page);
+    await t.page.waitForFunction(() => window.__events.includes("connect-start"), null, { timeout: 20000 });
+    await clickEl(t.page, "btn-cam-toggle");
+    await sleep(2500);
+    ok(t.hits.length === 0 && await t.page.evaluate(() => window.__stub.disconnected === 1 && !window.__jtHb.state().active), "toggle OFF during connect: late connect is disconnected and never metered (no beats at all)", JSON.stringify(t.hits));
+    allErrors.push(...t.errors);
+    await t.ctx.close();
+  }
+  { // legacy/current production server: token without usage_session_id
+    const t = await rootPage();
+    t.mock.token.body = { token: "test-token" };
+    await live(t);
+    await clickEl(t.page, "btn-cam-toggle");
+    await sleep(600);
+    await clickEl(t.page, "btn-cam-toggle");
+    await sleep(800);
+    ok(t.hits.length === 0 && await t.page.evaluate(() => window.__stub.disconnected === 1 && !window.__jtHb.state().active), "legacy server (no usage_session_id): toggle OFF/ON works, Lucy disconnected, no beats at all", JSON.stringify(t.hits));
+    allErrors.push(...t.errors);
+    await t.ctx.close();
+  }
 
   // ---- console cleanliness
   const unexpected = allErrors.filter((e) => !/live\.medhug\.ai|esm\.sh|Failed to load resource|\[TRYON\]|status of (402|403|404|409)/.test(e));

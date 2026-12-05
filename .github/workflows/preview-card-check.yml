@@ -6,9 +6,9 @@ name: preview-card + media metering check
 on:
   push:
     branches: ["feat/preview-card-ui"]
-    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
   pull_request:
-    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
   workflow_dispatch:
 
 permissions:
