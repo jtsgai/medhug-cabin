@@ -259,7 +259,9 @@ for (const f of files.filter((f) => /\.(js|mjs)$/.test(f))) {
   try {
     names = [...git("diff", "--name-only", "origin/main").split("\n"), ...git("ls-files", "--others", "--exclude-standard").split("\n")].filter(Boolean);
   } catch (e) { ok(false, "git diff origin/main", String(e.message)); }
-  ok(names.length > 0 && names.every((n) => n.startsWith("preview-card/")), "changed/untracked paths are ONLY under preview-card/", names.filter((n) => !n.startsWith("preview-card/")).join(", "));
+  // The only allowed path outside preview-card/ is this route's own read-only CI workflow.
+  const allowed = (n) => n.startsWith("preview-card/") || n === ".github/workflows/preview-card-check.yml";
+  ok(names.length > 0 && names.every(allowed), "changed/untracked paths are ONLY under preview-card/ (+ its CI workflow)", names.filter((n) => !allowed(n)).join(", "));
   const staged = git("diff", "--name-only", "--cached");
   ok(staged === "" || staged.split("\n").every((n) => n.startsWith("preview-card/")), "nothing outside preview-card/ is staged");
   ok(!names.some((n) => /package(-lock)?\.json$|node_modules/.test(n)), "no package.json / node_modules added");
