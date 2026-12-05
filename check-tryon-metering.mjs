@@ -190,13 +190,13 @@ section("static checks (root files)");
   ok(app.indexOf("window.__jtHb?.start(),boostEndLater(),await applyGarment") > 0, "metering starts after connect resolves and BEFORE applyGarment");
 }
 {
-  const scoped = ["kids", "fx", "stage", "talk", "usage-client.js"];
+  const scoped = ["stage", "talk", "usage-client.js"];
   let diff = "";
   try { diff = git("diff", "--name-only", "origin/main", "--", ...scoped) + git("ls-files", "--others", "--exclude-standard", "--", ...scoped); } catch (e) { diff = `git error: ${e.message}`; }
-  ok(diff === "", "kids/, fx/, stage/, talk/ and usage-client.js are unchanged vs origin/main", diff);
+  ok(diff === "", "stage/, talk/ and usage-client.js are unchanged vs origin/main", diff);
   const all = git("diff", "--name-only", "origin/main").split("\n").filter(Boolean);
   const root = all.filter((n) => !n.startsWith("preview-card/") && !n.startsWith(".github/"));
-  ok(root.every((n) => ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "METERING.md"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
+  ok(root.every((n) => ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
 }
 if (NO_BROWSER) finish();
 

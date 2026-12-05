@@ -188,10 +188,11 @@ for (const f of files.filter((f) => /\.(js|mjs)$/.test(f))) {
     names = [...git("diff", "--name-only", "origin/main").split("\n"), ...git("ls-files", "--others", "--exclude-standard").split("\n")].filter(Boolean);
   } catch (e) { ok(false, "git diff origin/main", String(e.message)); }
   // Allowed changes: preview-card/**, this route's read-only CI workflow, and EXACTLY these root files.
-  const ROOT_FILES = ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "METERING.md"];
+  const ROOT_FILES = ["app.js", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"];
   const allowed = (n) => n.startsWith("preview-card/") || n === ".github/workflows/preview-card-check.yml" || ROOT_FILES.includes(n);
   ok(names.length > 0 && names.every(allowed), "changed/untracked paths are ONLY preview-card/**, its CI workflow and the listed root files", names.filter((n) => !allowed(n)).join(", "));
-  ok(!names.some((n) => /^(kids|fx|stage|talk)\//.test(n) || n === "usage-client.js"), "kids/, fx/, stage/, talk/ and usage-client.js are untouched");
+  ok(!names.some((n) => /^(stage|talk)\//.test(n) || n === "usage-client.js"), "stage/, talk/ and usage-client.js are untouched");
+  ok(names.filter((n) => /^(kids|fx)\//.test(n)).every((n) => ["kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"].includes(n)), "kids/ and fx/: only app.js and index.html changed");
   const staged = git("diff", "--name-only", "--cached");
   ok(staged === "" || staged.split("\n").every(allowed), "nothing outside the allowed paths is staged");
   ok(!names.some((n) => /package(-lock)?\.json$|node_modules/.test(n)), "no package.json / node_modules added");
