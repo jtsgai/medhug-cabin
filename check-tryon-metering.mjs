@@ -192,11 +192,12 @@ section("static checks (root files)");
 {
   const scoped = ["stage", "talk", "usage-client.js"];
   let diff = "";
-  try { diff = (git("diff", "--name-only", "origin/main", "--", ...scoped) + git("ls-files", "--others", "--exclude-standard", "--", ...scoped)).split("\n").filter((n) => n && n !== "stage/index.html").join("\n"); } catch (e) { diff = `git error: ${e.message}`; }
+  try { diff = (git("diff", "--name-only", "origin/main", "--", ...scoped) + git("ls-files", "--others", "--exclude-standard", "--", ...scoped)).split("\n").filter((n) => n && n !== "stage/index.html" && n !== "stage/earth-choices/index.html").join("\n"); } catch (e) { diff = `git error: ${e.message}`; }
   ok(diff === "", "stage runtime files, talk/ and usage-client.js are unchanged vs origin/main", diff);
   const all = git("diff", "--name-only", "origin/main").split("\n").filter(Boolean);
-  const root = all.filter((n) => !n.startsWith("preview-card/") && !n.startsWith(".github/"));
-  ok(root.every((n) => ["app.js", "cam-switch.js", "index.html", "home.html", "phone.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html", "stage/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
+  const root = all.filter((n) => !n.startsWith("preview-card/") && !n.startsWith("game/") && !n.startsWith(".github/"));
+  ok(root.every((n) => ["app.js", "cam-switch.js", "index.html", "home.html", "phone.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html", "stage/index.html", "stage/earth-choices/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
+  ok(all.filter((n) => n.startsWith("game/")).every((n) => ["game/index.html", "game/earth-choices/index.html"].includes(n)), "game/ contains only the new hub and Earth Choices route");
 }
 if (NO_BROWSER) finish();
 
