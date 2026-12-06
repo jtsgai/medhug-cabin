@@ -188,12 +188,15 @@ html, body {
 .stage-option:hover,
 .stage-option:focus-visible {
   color: #fff;
+  text-decoration: none;
   outline: none;
   transform: translateY(-1px);
 }
-.stage-option[aria-pressed="true"] {
+.stage-option[aria-pressed="true"],
+.stage-game-link {
   color: #07101d;
   background: #b9d9ff;
+  text-decoration: none;
 }
 .stage[data-stage-theme="halloween"] .stage-option[aria-pressed="true"] {
   color: #2a0800;
