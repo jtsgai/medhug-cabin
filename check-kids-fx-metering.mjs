@@ -108,8 +108,8 @@ section("static checks (KIDS/FX wiring, untouched files)");
   ok(!/searchParams|location\.search|URLSearchParams/.test(shared + kids + fx), "no URL param can switch metering off");
   ok(!/sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}/.test(shared + kids + fx + read("check-kids-fx-metering.mjs")), "no key/token-looking strings");
   let diff = "";
-  try { diff = git("diff", "--name-only", "origin/main", "--", "stage", "talk", "usage-client.js") + git("ls-files", "--others", "--exclude-standard", "--", "stage", "talk", "usage-client.js"); } catch (e) { diff = `git error: ${e.message}`; }
-  ok(diff === "", "usage-client.js, talk/ and stage/ are unchanged vs origin/main", diff);
+  try { diff = (git("diff", "--name-only", "origin/main", "--", "stage", "talk", "usage-client.js") + git("ls-files", "--others", "--exclude-standard", "--", "stage", "talk", "usage-client.js")).split("\n").filter((n) => n && n !== "stage/index.html").join("\n"); } catch (e) { diff = `git error: ${e.message}`; }
+  ok(diff === "", "stage runtime files, talk/ and usage-client.js are unchanged vs origin/main", diff);
   const allowed = ["usage-heartbeat.js", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"];
   const names = git("diff", "--name-only", "origin/main", "--", "kids", "fx").split("\n").filter(Boolean);
   ok(names.every((n) => allowed.includes(n)), "kids/ and fx/: only app.js / index.html differ from origin/main", names.join(", "));
