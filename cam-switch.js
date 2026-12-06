@@ -25,6 +25,9 @@
     e.stopPropagation();
     if (live()) {
       if (window.jtCamOff) window.jtCamOff();
+      // This capture listener stops propagation, so the core's own onclick (toggleCamera) never runs for real clicks:
+      // end the Lucy session + send the final heartbeat here (idempotent; no-op when nothing is live).
+      try { if (window.__jtEndLucy) window.__jtEndLucy(); } catch (_) {}
       return paint();
     }
     if (window.jtCamOn) window.jtCamOn();
@@ -51,9 +54,18 @@
       b.addEventListener("click", flip, true);
     }
     const bar = document.getElementById("btn-cam-switch");
-    if (bar) bar.style.display = "none";
+    if (bar) {
+      bar.style.display = "none";
+      // Device switch (button is hidden and the core has no handler for it, so this is unreachable today). If it is ever
+      // invoked: end the live try-on first (Lucy disconnect + ONE final beat) - never switch the camera under a billed
+      // session. A new session then needs the normal flow (new token -> new usage_session_id -> seq 0).
+      if (!bar._jtBound) {
+        bar._jtBound = true;
+        bar.addEventListener("click", () => { try { if (window.__jtEndLucy) window.__jtEndLucy(); } catch (_) {} }, true);
+      }
+    }
     paint();
   }
   bind();
-  setInterval(paint, 600);
+  setInterval(bind, 600); // bind() is idempotent and repaints; also picks up a #btn-cam-switch added later
 })();

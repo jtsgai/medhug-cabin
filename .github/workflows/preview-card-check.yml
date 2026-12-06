@@ -1,0 +1,56 @@
+# CI for the /preview-card/ route and the shared media metering (root app.js, kids/, fx/, usage-heartbeat.js).
+# Read-only: no secrets, no deploy, no Pages publish. Runs the same checks as
+# `node preview-card/check-preview-card.mjs` and `node check-tryon-metering.mjs` / `node check-kids-fx-metering.mjs` locally.
+name: preview-card + media metering check
+
+on:
+  push:
+    branches: ["feat/preview-card-ui"]
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
+  pull_request:
+    paths: ["preview-card/**", ".github/workflows/preview-card-check.yml", "app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "kids/**", "fx/**", "usage-client.js", "METERING.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-card-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the browser test reads the pinned core with `git show <sha>:app.js`
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Unit + static checks
+        run: |
+          node preview-card/check-preview-card.mjs --no-browser
+          node check-tryon-metering.mjs --no-browser
+          node check-kids-fx-metering.mjs --no-browser
+      - name: Install Playwright (uses the runner's system Google Chrome; no browser download)
+        run: npm install --global playwright@1.58.2
+      - name: Headless Chrome checks
+        env:
+          PLAYWRIGHT_CHROME: /usr/bin/google-chrome
+          PREVIEW_CARD_SHOTS: ${{ runner.temp }}/preview-card-shots
+        run: |
+          export PLAYWRIGHT_MODULE="$(npm root -g)/playwright"
+          node preview-card/check-preview-card.mjs
+          node check-tryon-metering.mjs
+          node check-kids-fx-metering.mjs
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-card-shots
+          path: ${{ runner.temp }}/preview-card-shots
+          if-no-files-found: ignore
+          retention-days: 7
