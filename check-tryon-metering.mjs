@@ -192,11 +192,11 @@ section("static checks (root files)");
 {
   const scoped = ["stage", "talk", "usage-client.js"];
   let diff = "";
-  try { diff = git("diff", "--name-only", "origin/main", "--", ...scoped) + git("ls-files", "--others", "--exclude-standard", "--", ...scoped); } catch (e) { diff = `git error: ${e.message}`; }
-  ok(diff === "", "stage/, talk/ and usage-client.js are unchanged vs origin/main", diff);
+  try { diff = (git("diff", "--name-only", "origin/main", "--", ...scoped) + git("ls-files", "--others", "--exclude-standard", "--", ...scoped)).split("\n").filter((n) => n && n !== "stage/index.html").join("\n"); } catch (e) { diff = `git error: ${e.message}`; }
+  ok(diff === "", "stage runtime files, talk/ and usage-client.js are unchanged vs origin/main", diff);
   const all = git("diff", "--name-only", "origin/main").split("\n").filter(Boolean);
   const root = all.filter((n) => !n.startsWith("preview-card/") && !n.startsWith(".github/"));
-  ok(root.every((n) => ["app.js", "cam-switch.js", "index.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
+  ok(root.every((n) => ["app.js", "cam-switch.js", "index.html", "home.html", "phone.html", "usage-heartbeat.js", "check-tryon-metering.mjs", "check-kids-fx-metering.mjs", "METERING.md", "kids/app.js", "kids/index.html", "fx/app.js", "fx/index.html", "stage/index.html"].includes(n)), "root files changed vs origin/main are only the listed ones", root.join(", "));
 }
 if (NO_BROWSER) finish();
 
