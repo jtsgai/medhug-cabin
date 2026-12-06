@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05090a">
+  <title>Games · JT HoloCabin</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; margin: 0; }
+    body {
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: max(24px, env(safe-area-inset-top)) 22px max(24px, env(safe-area-inset-bottom));
+      color: #f3f8f5;
+      background: radial-gradient(ellipse at 50% 38%, #12352c 0%, #071310 42%, #030505 82%);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { width: min(100%, 760px); }
+    .back { color: #b7d7c8; text-decoration: none; font-size: 16px; }
+    h1 { margin: 36px 0 8px; font-size: clamp(38px, 8vw, 72px); letter-spacing: .12em; }
+    .intro { margin: 0 0 34px; color: #a8bbb1; font-size: clamp(16px, 2.5vw, 20px); }
+    .game-card {
+      display: flex; min-height: 176px; align-items: center; justify-content: space-between; gap: 22px;
+      padding: clamp(22px, 5vw, 38px); border: 1px solid rgba(172, 245, 201, .28); border-radius: 24px;
+      color: inherit; text-decoration: none; background: linear-gradient(135deg, rgba(32, 84, 62, .56), rgba(7, 20, 17, .82));
+      box-shadow: 0 24px 70px rgba(0,0,0,.28); transition: border-color .18s, transform .18s, background .18s;
+    }
+    .game-card:hover, .game-card:focus-visible { border-color: #b4f56d; transform: translateY(-2px); outline: none; }
+    .game-card h2 { margin: 0 0 8px; font-size: clamp(24px, 5vw, 36px); }
+    .game-card p { margin: 0; color: #c4d2ca; font-size: 16px; line-height: 1.5; }
+    .play { flex: 0 0 auto; padding: 14px 20px; border-radius: 999px; color: #081109; background: #b4f56d; font-weight: 750; }
+    @media (max-width: 520px) { .game-card { align-items: flex-start; flex-direction: column; } .play { align-self: flex-start; } }
+  </style>
+</head>
+<body>
+  <main>
+    <a class="back" href="../home.html">← Cabin home</a>
+    <h1>GAMES</h1>
+    <p class="intro">Choose an interactive experience.</p>
+    <a class="game-card" href="./earth-choices/">
+      <span><h2>Earth Choices</h2><p>Make everyday choices that help restore the planet.</p></span>
+      <span class="play">Play game&nbsp; →</span>
+    </a>
+  </main>
+</body>
+</html>
