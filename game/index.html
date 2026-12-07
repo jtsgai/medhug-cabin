@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#05090a">
   <title>Games · JT HoloCabin</title>
+  <script src="../gate.js"></script>
   <style>
     * { box-sizing: border-box; }
     html, body { min-height: 100%; margin: 0; }
@@ -31,6 +32,8 @@
     .game-card h2 { margin: 0 0 8px; font-size: clamp(24px, 5vw, 36px); }
     .game-card p { margin: 0; color: #c4d2ca; font-size: 16px; line-height: 1.5; }
     .play { flex: 0 0 auto; padding: 14px 20px; border-radius: 999px; color: #081109; background: #b4f56d; font-weight: 750; }
+    .used-minutes { position: fixed; top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); padding: 9px 13px; border: 1px solid rgba(180,245,109,.32); border-radius: 999px; color: #dff7d3; background: rgba(3,12,8,.72); font-size: 13px; }
+    .used-minutes[hidden] { display: none; }
     @media (max-width: 520px) { .game-card { align-items: flex-start; flex-direction: column; } .play { align-self: flex-start; } }
   </style>
 </head>
@@ -39,10 +42,23 @@
     <a class="back" href="../home.html">← Cabin home</a>
     <h1>GAMES</h1>
     <p class="intro">Choose an interactive experience.</p>
+    <div id="used-minutes" class="used-minutes" hidden></div>
     <a class="game-card" href="./earth-choices/">
       <span><h2>Earth Choices</h2><p>Make everyday choices that help restore the planet.</p></span>
       <span class="play">Play game&nbsp; →</span>
     </a>
   </main>
+  <script>
+    (async () => {
+      const el = document.getElementById('used-minutes');
+      try {
+        const r = await fetch('https://live.medhug.ai/api/cabin-owner', { credentials: 'include' });
+        if (!r.ok) return;
+        const d = await r.json();
+        el.textContent = 'Used ' + (d.used_minutes ?? d.tryon_minutes ?? 0) + ' min';
+        el.hidden = false;
+      } catch {}
+    })();
+  </script>
 </body>
 </html>

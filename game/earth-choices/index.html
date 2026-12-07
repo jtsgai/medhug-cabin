@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
+  <script src="../../gate.js"></script>
   <title>Earth Choices · Games</title>
   <style>
     * { box-sizing: border-box; }
@@ -28,15 +29,30 @@
       backdrop-filter: blur(12px);
     }
     .return-link:focus-visible { outline: 2px solid #b7f36b; outline-offset: 3px; }
+    .used-minutes { position: fixed; z-index: 2; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); min-height: 44px; display: inline-flex; align-items: center; padding: 0 14px; border: 1px solid rgba(180,245,109,.32); border-radius: 999px; color: #dff7d3; background: rgba(0,0,0,.72); font: 600 13px/1 system-ui, sans-serif; }
+    .used-minutes[hidden] { display: none; }
   </style>
 </head>
 <body>
+  <div id="used-minutes" class="used-minutes" hidden></div>
   <a class="return-link" href="../" aria-label="Return to Games">← Games</a>
   <iframe
-    src="https://earth-choices-web.lidan-studio.workers.dev/"
+    src="https://brandplay-studio.jt-tuo.workers.dev/earth-choices"
     title="Earth Choices interactive sustainability game"
     allow="autoplay; fullscreen"
     allowfullscreen
     referrerpolicy="strict-origin-when-cross-origin"></iframe>
+  <script>
+    (async () => {
+      const el = document.getElementById('used-minutes');
+      try {
+        const r = await fetch('https://live.medhug.ai/api/cabin-owner', { credentials: 'include' });
+        if (!r.ok) return;
+        const d = await r.json();
+        el.textContent = 'Used ' + (d.used_minutes ?? d.tryon_minutes ?? 0) + ' min';
+        el.hidden = false;
+      } catch {}
+    })();
+  </script>
 </body>
 </html>
